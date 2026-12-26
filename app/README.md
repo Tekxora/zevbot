@@ -16,7 +16,7 @@ flutter test
 flutter build apk --release
 ```
 
-GitHub Actions (`.github/workflows/android-apk.yml`) checks the app on every push to `main` that touches `app/`. When signing is set up, it also builds a signed APK, keeps it as the `zev-apk` artifact, and puts the latest one on the `apk-builds` branch.
+GitHub Actions (`.github/workflows/android-apk.yml`) checks the app on every pull request and push to `main` that touches `app/`, and builds a test APK. When signing is set up, it also builds a signed APK, keeps it as the `zev-apk` artifact, and puts the latest one on the `apk-builds` branch.
 
 ## Signing
 

@@ -1,0 +1,30 @@
+name: Something does not work
+description: A bug on the server, in the web app or in the Android app
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+  - type: input
+    id: version
+    attributes:
+      label: ZevBot version
+      description: In the profile menu, or in the app under Settings → About ZevBot
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options: [Server or installation, Web app, Android app]
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: "`sudo journalctl -u zevbot -n 50`. Take out keys, addresses and private messages first."
+      render: text

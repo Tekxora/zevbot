@@ -7,10 +7,14 @@ on:
     paths:
       - "app/**"
       - ".github/workflows/android-apk.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write # only to update the apk-builds branch
+  contents: read
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -18,7 +22,10 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write # only to update the apk-builds branch; a fork's pull request never gets it
+    env:
+      SIGN: ${{ github.ref == 'refs/heads/main' && vars.ZEV_ANDROID_CERT_SHA256 != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -42,8 +49,13 @@ jobs:
       - run: flutter analyze
       - run: flutter test
 
+      # Without a signing key this only proves that the Android part builds.
+      - name: Build a test APK
+        if: env.SIGN != 'true'
+        run: flutter build apk --debug
+
       - name: Build and verify stable APK
-        if: vars.ZEV_ANDROID_CERT_SHA256 != ''
+        if: env.SIGN == 'true'
         env:
           ZEV_URL: ${{ vars.ZEV_URL }}
           ZEV_ANDROID_KEYSTORE_B64: ${{ secrets.ZEV_ANDROID_KEYSTORE_B64 }}
@@ -68,7 +80,7 @@ jobs:
           echo "APK_CODE=$code" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
-        if: vars.ZEV_ANDROID_CERT_SHA256 != ''
+        if: env.SIGN == 'true'
         with:
           name: zev-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
@@ -78,7 +90,7 @@ jobs:
       # Latest APK on its own branch (one commit, replaced each build). A push by
       # GITHUB_TOKEN starts no workflow, and nothing deploys from this branch.
       - name: Publish APK to apk-builds branch
-        if: vars.ZEV_ANDROID_CERT_SHA256 != ''
+        if: env.SIGN == 'true'
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
