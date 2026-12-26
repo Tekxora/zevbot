@@ -10,6 +10,7 @@ import 'markdown.dart';
 import 'notify.dart';
 import 'store.dart';
 import 'theme.dart';
+import 'ui/about.dart';
 import 'ui/chat.dart';
 import 'ui/common.dart';
 import 'ui/details.dart';
@@ -223,6 +224,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   final Set<String> _notified = {};
 
   bool get _restricted => widget.restricted && !_setupDone;
+  Timer? _starTimer;
+
+  /// Nothing is open over the first page, so a question may come up.
+  bool get _idle => store.foreground && !_settingsOpen && _panel == _Panel.none && _chat.value == 0 && ModalRoute.of(context)?.isCurrent == true;
 
   @override
   void initState() {
@@ -275,6 +280,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
       // Otherwise a phone starts on the list of Bots: a chat opens only on a tap.
       Notifier.instance.setForegroundState(foreground: store.foreground, activeBotId: store.activeId);
       if (mounted) setState(() => _loadError = '');
+      _starTimer ??= Timer(const Duration(seconds: 6), () {
+        if (mounted && _idle) askForStar(context, store, () => mounted && _idle);
+      });
     } on LoginRequired {
       return;
     } catch (e) {
@@ -285,6 +293,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _starTimer?.cancel();
     store.removeListener(_changed);
     store.stop();
     store.dispose();

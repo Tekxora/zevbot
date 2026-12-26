@@ -1387,6 +1387,7 @@ class _MetaDetail extends StatefulWidget {
 }
 
 class _MetaDetailState extends State<_MetaDetail> {
+  List<Json> _brands = [];
   Json? _status;
   String _result = '';
   bool _busy = false;
@@ -1400,7 +1401,18 @@ class _MetaDetailState extends State<_MetaDetail> {
   Future<void> _load() async {
     try {
       final st = asJson(await widget.store.call('GET', '/api/connections/meta'));
-      if (mounted) setState(() => _status = st);
+      var brands = <Json>[];
+      if (st['connected'] == true) {
+        try {
+          brands = asList(asJson(await widget.store.call('GET', '/api/planner'))['brands']);
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() {
+          _status = st;
+          _brands = brands;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _result = errorText(e));
     }
@@ -1441,8 +1453,53 @@ class _MetaDetailState extends State<_MetaDetail> {
                   },
           ),
         ),
+      if (connected) ...[
+        const GroupLabel('Pages and Instagram accounts'),
+        if (accounts.isEmpty) const Note('No Pages came back. Check that you chose your Pages and Instagram accounts while connecting, then reconnect.'),
+        if (accounts.isNotEmpty) ZCard(children: [for (final a in accounts) _account(a)]),
+        const SizedBox(height: 10),
+        Align(alignment: Alignment.centerLeft, child: _FilterButton(label: 'Refresh list', onTap: () => _do('refresh', {}, 'The list is up to date.'))),
+      ],
       if (_result.isNotEmpty) Note(_result, color: Z.textDim, margin: EdgeInsets.only(top: 10)),
     ]);
+  }
+
+  Widget _account(Json a) {
+    final instagram = a['kind'] == 'instagram';
+    final linked = asList(a['linked']).map((l) => '${l['brand']}').join(', ');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(instagram ? '@${a['name']}' : '${a['name']}', style: Z.t(16, weight: FontWeight.w500)),
+            Text('${instagram ? 'Instagram' : 'Facebook Page'}${linked.isEmpty ? '' : ' · $linked'}', style: Z.t(14, color: Z.textDim)),
+          ]),
+        ),
+        if (_brands.isNotEmpty)
+          Builder(
+            builder: (at) => _FilterButton(
+              label: 'Add to brand',
+              onTap: () => showMenuAt(at, rectOf(at), [
+                for (final b in _brands) MenuItem('${b['name']}', () => _do('link', {'account': a['key'], 'brandId': b['id']}, 'Added to the brand. Its posts now go out through the API.')),
+              ], alignRight: true),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Future<void> _do(String what, Json body, String done) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.store.call('POST', '/api/connections/meta/$what', body);
+      _result = done;
+      await _load();
+    } catch (e) {
+      _result = errorText(e);
+    }
+    if (mounted) setState(() => _busy = false);
   }
 }
 

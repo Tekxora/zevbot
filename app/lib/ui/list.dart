@@ -540,6 +540,7 @@ class _MorePageState extends State<MorePage> {
           _group([
             if (_usage != null) _row('Usage', ZIcons.usage, const Color(0xFFFF9500), () => widget.onSettings('usage'), trail: _usage),
             _row('Settings', ZIcons.gear, const Color(0xFF8E8E93), () => widget.onSettings('general')),
+            _row('About ZevBot', '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>', const Color(0xFF34C759), () => widget.onSettings('about')),
           ]),
           Padding(padding: const EdgeInsets.fromLTRB(4, 26, 4, 10), child: Text('Appearance', style: Z.t(21, weight: FontWeight.w700, spacing: -.4))),
           Container(
