@@ -333,7 +333,8 @@ mod tests {
         sh(&update_command(&bundle, &folder, "main"));
         assert!(sh(&format!("git -C {folder} log --oneline origin/main")).contains("two"));
         assert!(std::path::Path::new(&format!("{folder}/node_modules_marker")).exists(), "kept between tasks");
-        std::fs::remove_dir_all(root).unwrap();
+        // git may still be tidying up in the background, so a leftover folder is no failure.
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
