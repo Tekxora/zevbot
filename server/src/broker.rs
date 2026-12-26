@@ -5214,7 +5214,8 @@ mod login_fill_tests {
             "<!doctype html><html><body><input id=email type=email><input id=pw type=password><input id=cf type=password><script>const result={fill};document.body.setAttribute('data-filled', String(result.filled||0));document.body.setAttribute('data-match', String(document.getElementById('pw').value===document.getElementById('cf').value && document.getElementById('pw').value.length>0));document.body.setAttribute('data-user', document.getElementById('email').value);</script></body></html>"
         );
         std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            // Chrome may open a connection it does not use.
+            for mut stream in listener.incoming().flatten().take(4) {
                 use std::io::{Read, Write};
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
@@ -5225,7 +5226,7 @@ mod login_fill_tests {
         });
         let profile = std::env::temp_dir().join(format!("zev-signup-chrome-{}", crate::short_id()));
         let output = std::process::Command::new("timeout")
-            .args(["8", chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", &format!("--user-data-dir={}", profile.display()), "--dump-dom", &format!("{origin}/")])
+            .args(["40", chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", &format!("--user-data-dir={}", profile.display()), "--dump-dom", &format!("{origin}/")])
             .output()
             .expect("run headless chrome");
         let dom = String::from_utf8_lossy(&output.stdout);

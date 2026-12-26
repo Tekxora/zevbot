@@ -1844,7 +1844,7 @@ async function showColab(detail) {
     const c = await api("GET", "/api/connections/colab");
     const gpus = c.gpus.map((g) => `<option value="${esc(g.id)}" ${g.id === c.gpu ? "selected" : ""}>${esc(g.id)} · about ${g.unitsPerHour} units an hour</option>`).join("");
     detail.innerHTML = `${back}
-      <div class="app-detail-heading">${appIcon(app)}<div><h3>${esc(app.name)}</h3><p>${c.connected ? (c.plan ? `Connected · Colab ${esc(c.plan)}` : "Connected") : "Direct Google connection"}</p></div></div>
+      ${inSettings ? `<h3 class="settings-group">Google Colab GPU · ${c.connected ? (c.plan ? `connected, Colab ${esc(c.plan)}` : "connected") : "not connected"}</h3>` : `<div class="app-detail-heading">${appIcon(app)}<div><h3>${esc(app.name)}</h3><p>${c.connected ? (c.plan ? `Connected · Colab ${esc(c.plan)}` : "Connected") : "Direct Google connection"}</p></div></div>`}
       <p>${c.connected ? "Bots send heavy renders to the GPU by themselves and bring the files back. The machine turns off a few minutes after the last job." : "Connect your Google account that has Colab Pro. Bots then render videos on its GPU, many times faster than on your server. Without a free GPU they use the server as before."}</p>
       ${c.error ? `<p role="alert">${esc(c.error)}</p>` : ""}
       ${c.connected ? `<label class="gc-on"><input type="checkbox" id="gc-on" ${c.enabled ? "checked" : ""}> Use the GPU for heavy work</label>

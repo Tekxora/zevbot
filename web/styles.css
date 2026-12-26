@@ -1729,6 +1729,8 @@ svg { stroke-width: 1.6; }
 .media-option small { display: block; color: var(--z-muted); font-size: 13px; margin-top: 2px; line-height: 1.45; }
 .gc-steps { margin: 12px 0 16px; padding-left: 20px; line-height: 1.6; }
 .gc-steps li { margin: 6px 0; }
+.gc-steps a { color: var(--z-accent, inherit); }
+#gpu-panel > details { margin-top: 16px; }
 .media-note { color: var(--z-muted); font-size: 13px; line-height: 1.55; margin: 10px 0 0; }
 .app-entry { border-bottom-color: var(--z-line); }
 .app-entry:hover { background: var(--z-s2); }
