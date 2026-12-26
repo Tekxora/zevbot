@@ -101,6 +101,8 @@ Slack, Notion, Google Sheets, Calendar and many other apps connect through [Comp
 2. In **Settings → APIs & Integrations**, paste it at **Composio** and save.
 3. Open **Apps**, choose an app, press **Connect** and sign in there.
 
+If the server's user is already signed in with Composio's own program (`composio login`), that account works without a key.
+
 A few apps need an OAuth app of your own. ZevBot says so; you add it once in the Composio dashboard. A bot asks you before it uses a connected app, unless you allow it always.
 
 ## 8. Video rendering on Google Colab
