@@ -1,0 +1,256 @@
+{
+ "state": {
+  "me": {
+   "name": "Owner"
+  },
+  "harnesses": [
+   "claude",
+   "codex"
+  ],
+  "defaultHarness": "claude",
+  "defaultModel": null,
+  "screensAvailable": true,
+  "enforcedActions": false,
+  "sections": [
+   {
+    "id": "s1",
+    "name": "Content"
+   }
+  ],
+  "bots": [
+   {
+    "id": "zev",
+    "name": "Zev",
+    "color": "#f5f5f5",
+    "shape": "orb",
+    "harness": "claude",
+    "model": null,
+    "primary": true,
+    "pinned": true,
+    "unread": false,
+    "preview": "Done. Your weekly report is in Library.",
+    "working": false,
+    "lastAt": "NOW-3",
+    "status": "idle"
+   },
+   {
+    "id": "dev",
+    "name": "Developer",
+    "color": "#4b8df8",
+    "shape": "hex",
+    "harness": "codex",
+    "model": null,
+    "pinned": true,
+    "unread": true,
+    "preview": "PR is ready for review, all tests pass.",
+    "working": true,
+    "lastAt": "NOW-12",
+    "status": "working",
+    "activity": "Running tests"
+   },
+   {
+    "id": "writer",
+    "name": "Writer",
+    "color": "#e5a54b",
+    "shape": "drop",
+    "harness": "claude",
+    "pinned": false,
+    "unread": false,
+    "preview": "Here is the draft for tomorrow's post.",
+    "lastAt": "NOW-200",
+    "sectionId": "s1"
+   },
+   {
+    "id": "video",
+    "name": "Video Editor",
+    "color": "#d9534f",
+    "shape": "star",
+    "harness": "claude",
+    "pinned": false,
+    "unread": true,
+    "preview": "Reel 1 of 3 exported.",
+    "lastAt": "NOW-1500",
+    "sectionId": "s1"
+   },
+   {
+    "id": "social",
+    "name": "Social",
+    "color": "#5cb85c",
+    "shape": "blob",
+    "harness": "claude",
+    "pinned": false,
+    "unread": false,
+    "preview": "Scheduled 4 posts for this week.",
+    "lastAt": "NOW-3000"
+   },
+   {
+    "id": "inbox",
+    "name": "Inbox",
+    "color": "#9b6bd6",
+    "shape": "ring",
+    "harness": "codex",
+    "pinned": false,
+    "unread": false,
+    "preview": "3 emails need your reply.",
+    "lastAt": "NOW-6000"
+   }
+  ]
+ },
+ "messages": {
+  "video": [
+   {
+    "id": "v1",
+    "botId": "video",
+    "role": "user",
+    "text": "Store dashboard ki screen recording kar ke ek silent tutorial video bana do.",
+    "at": "NOW-70"
+   },
+   {
+    "id": "v2",
+    "botId": "video",
+    "role": "bot",
+    "text": "Theek hai, pehle login kar ke dashboard record karta hoon.",
+    "at": "NOW-69"
+   },
+   {
+    "id": "v3",
+    "botId": "video",
+    "role": "bot",
+    "text": "Store Dashboard tutorial\nAttached workspace files:\n\".zev-files/video/received/cccccccccccccccccccccccccccccccc/store-dashboard-tour-1080p.mp4\"",
+    "at": "NOW-2"
+   },
+   {
+    "id": "v4",
+    "botId": "video",
+    "role": "bot",
+    "text": "Video ban gayi, upar bhej di hai. Bas ye dhyan rakhein: is mein awaz nahi hai, chahein to voiceover bhi laga doon.",
+    "at": "NOW-1"
+   }
+  ],
+  "zev": [
+   {
+    "id": "m1",
+    "botId": "zev",
+    "role": "user",
+    "text": "Is hafte ki report bana do",
+    "at": "NOW-30"
+   },
+   {
+    "id": "m2",
+    "botId": "zev",
+    "role": "bot",
+    "text": "Report ready hai. **Highlights:**\n\n- 12 tasks done\n- 3 reels exported\n- 2 PRs merged\n\nFull report Library mein hai.",
+    "at": "NOW-28"
+   },
+   {
+    "id": "m3",
+    "botId": "zev",
+    "role": "user",
+    "text": "Developer ko bolo tests chala de",
+    "at": "NOW-6"
+   },
+   {
+    "id": "m4",
+    "botId": "zev",
+    "role": "peer",
+    "fromBot": "dev",
+    "text": "Tests chal rahe hain, 180 mein se 172 pass ho gaye.",
+    "at": "NOW-5"
+   },
+   {
+    "id": "m5",
+    "botId": "zev",
+    "role": "bot",
+    "text": "Done. Your weekly report is in Library.",
+    "at": "NOW-3",
+    "question": {
+     "type": "file_approval",
+     "title": "Share weekly-report.pdf in Library?",
+     "detail": "weekly-report.pdf \u00b7 84 KB",
+     "action": "fileSharing",
+     "state": "pending"
+    }
+   }
+  ]
+ },
+ "extra": {
+  "permissions": {
+   "codexShell": "workspace-write",
+   "enforced": true,
+   "fileCreate": "allow",
+   "fileReplace": "allow",
+   "fileDelete": "ask",
+   "commands": "allow",
+   "apps": "ask",
+   "database": "ask",
+   "browser": "allow",
+   "savedLogins": "ask"
+  },
+  "connections": {
+   "gmail": true,
+   "github": false,
+   "composio": [
+    {
+     "toolkit": "slack"
+    }
+   ]
+  },
+  "catalog": [
+   {
+    "id": "googlecalendar",
+    "name": "Google Calendar",
+    "description": "Events and schedules."
+   },
+   {
+    "id": "slack",
+    "name": "Slack",
+    "description": "Messages and channels."
+   },
+   {
+    "id": "notion",
+    "name": "Notion",
+    "description": "Pages and databases."
+   },
+   {
+    "id": "googledrive",
+    "name": "Google Drive",
+    "description": "Files and folders."
+   },
+   {
+    "id": "linear",
+    "name": "Linear",
+    "description": "Issues and projects."
+   },
+   {
+    "id": "figma",
+    "name": "Figma",
+    "description": "Design files."
+   },
+   {
+    "id": "instagram",
+    "name": "Instagram",
+    "description": "Posts and insights."
+   },
+   {
+    "id": "youtube",
+    "name": "YouTube",
+    "description": "Videos and channels."
+   }
+  ],
+  "ai": {
+   "connections": [],
+   "fallback": {
+    "enabled": false,
+    "order": []
+   }
+  },
+  "vault": [
+   {
+    "id": "v1",
+    "title": "Test account",
+    "origin": "https://example.com",
+    "username": "tester"
+   }
+  ]
+ }
+}

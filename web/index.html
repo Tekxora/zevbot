@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en" data-mode="device">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
+  <title>ZevBot</title>
+  <script src="/boot.js?v=dev"></script>
+  <link rel="stylesheet" href="styles.css?v=dev" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <meta name="theme-color" content="#f8fafc" id="meta-theme-color" />
+</head>
+<body>
+  <div class="shell" data-tab="chat">
+  <div class="app">
+<aside class="sidebar" id="sidebar">
+      <div class="sb-head">
+        <span class="sb-logo" aria-hidden="true">z</span><span class="sb-title">ZevBot</span>
+        <button type="button" class="sb-ib" id="sb-collapse" title="Hide sidebar" aria-label="Hide sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M9.5 4.5v15"/></svg></button>
+      </div>
+      <button type="button" class="sb-search" id="spot-open" aria-label="Search pages, bots and actions"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>Search</span><kbd>Ctrl K</kbd></button>
+      <div class="sb-scroll">
+        <div class="sb-gh">Workspace</div>
+        <nav class="sb-nav" aria-label="Workspace">
+          <a class="sb-item" href="#view=chat" data-goto="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>Chats</span></a>
+          <a class="sb-item" href="#view=content" data-goto="content"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="m10 9.5 5 2.5-5 2.5z"/></svg><span>Content Studio</span></a>
+          <a class="sb-item" href="#view=planner" data-goto="planner"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3.5"/><path d="M3.5 10h17M8.5 3v4M15.5 3v4"/></svg><span>Planner</span></a>
+          <a class="sb-item" href="#view=articles" data-goto="articles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5z"/><path d="M7.5 9h9M7.5 13h9M7.5 16.5h5.5"/></svg><span>Articles</span></a>
+        </nav>
+        <div class="sb-gh">Business</div>
+        <nav class="sb-nav" aria-label="Business">
+          <a class="sb-item" href="#view=ads" data-goto="ads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l7 4V6l-7 4z"/><path d="M17.5 9.5a4 4 0 0 1 0 5"/></svg><span>Ads</span></a>
+          <a class="sb-item" href="#view=websites" data-goto="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg><span>Websites</span></a>
+          <a class="sb-item" href="#view=routines" data-goto="routines"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/></svg><span>Routines</span></a>
+          <button class="sb-item" id="apps-open" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><path d="M16.75 13.5v6.5M13.5 16.75h6.5"/></svg><span>Apps</span></button>
+          <button class="sb-item" id="settings-gear" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg><span>Settings</span></button>
+        </nav>
+        <div class="sb-gh">Bots<button type="button" class="sb-plus" id="new-btn" title="New bot" aria-label="New bot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+        <nav class="bot-list" id="bot-list" aria-label="Bots"><div class="skel skel-row"><i></i><b></b></div><div class="skel skel-row"><i></i><b></b></div><div class="skel skel-row"><i></i><b></b></div><div class="skel skel-row"><i></i><b></b></div><div class="skel skel-row"><i></i><b></b></div></nav>
+      </div>
+      <div class="sb-foot">
+        <details class="picker profile profile-up">
+          <summary class="me" aria-label="Profile"><span class="me-avatar" id="me-avatar"></span><span class="me-text"><span id="me-name"></span><span class="me-sub">Personal</span></span></summary>
+          <div class="picker-options profile-menu-up">
+            <button type="button" id="update-open" hidden><span class="menu-two"><b>Update available</b><small id="update-open-version"></small></span></button>
+            <button type="button" id="profile-usage" hidden>Usage</button>
+            <button type="button" id="install-app" hidden>Install App</button>
+            <button type="button" id="notifications-open" hidden>Notifications</button>
+            <button type="button" id="settings-open">Settings</button>
+            <button type="button" id="logout" hidden>Log out</button>
+            <div class="maker-products" id="maker-products" hidden></div>
+            <button type="button" class="about-open" id="about-open">About ZevBot</button>
+          </div>
+        </details>
+        <div class="thsw" id="theme-toggle" role="group" aria-label="Theme">
+          <span class="thsw-thumb" aria-hidden="true"></span>
+          <button type="button" data-set="light" title="Light" aria-label="Light"><svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg></button>
+          <button type="button" data-set="dark" title="Dark" aria-label="Dark"><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg></button>
+          <button type="button" data-set="device" title="Same as device" aria-label="Same as device"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M12 17v3M8 20h8"/></svg></button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-header">
+        <button class="hb sb-expand" id="sb-expand" type="button" title="Show sidebar" aria-label="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M9.5 4.5v15"/></svg></button>
+        <button class="icon-btn raised" id="sidebar-toggle" title="Back to bots" aria-label="Back to bots"><svg class="ico-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button class="bot-pill raised" id="bot-pill" title="Bot settings"></button>
+        <div class="hdr-right">
+          <div class="cap" id="agents-cap">
+            <button class="hb agents-toggle" id="agents-toggle" type="button" title="Sub-agents" aria-label="Sub-agents" aria-haspopup="dialog" aria-expanded="false" aria-controls="agents-pop"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="5.5" cy="16.5" r="2.5"/><circle cx="18.5" cy="16.5" r="2.5"/><path d="M10.2 9.6 7 14.2M13.8 9.6l3.2 4.6"/></svg><span class="agents-count" id="agents-count"></span></button>
+            <button class="hb work-toggle" id="work-toggle" type="button" title="Work handed out" aria-label="Work handed out" aria-controls="work" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg><span class="work-count"></span></button>
+            <button class="hb" id="hdr-computer" type="button" title="Bot's computer" aria-label="Bot's computer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8.5 20h7M12 16.5V20"/></svg></button>
+          </div>
+        </div>
+      </header>
+      <button type="button" class="pinned-bar raised" id="pinned-bar" hidden></button>
+
+      <section class="messages" id="messages"><div class="skel skel-me"></div><div class="skel skel-bot"></div><div class="skel skel-me short"></div><div class="skel skel-bot tall"></div></section>
+
+      <button class="scroll-down raised" id="scroll-down" title="Scroll to bottom">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+      </button>
+
+      <form class="composer raised" id="composer">
+        <button type="button" class="composer-plus" id="attach" aria-label="Add photos, camera or files" title="Add photos, camera or files" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <div class="attach-menu raised" id="attach-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-pick="gallery-input"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>Photos &amp; videos</button>
+          <button type="button" role="menuitem" data-pick="camera-input"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Camera</button>
+          <button type="button" role="menuitem" data-pick="file-input"><svg viewBox="0 0 24 24"><path d="M14 3H6v18h12V7zM14 3v4h4"/></svg>Files</button>
+          <div class="attach-effort"><span>Reasoning effort</span><div id="effort-picker"></div></div>
+        </div>
+        <input type="file" id="gallery-input" accept="image/*,video/*" multiple hidden />
+        <input type="file" id="camera-input" accept="image/*" capture="environment" hidden />
+        <input type="file" id="file-input" multiple hidden />
+        <div class="field">
+        <div class="reply-chip" id="reply-chip" hidden></div>
+        <div id="attachments" class="attachments" aria-live="polite" hidden></div>
+        <textarea id="input" rows="1" aria-label="Message" autocomplete="off" placeholder="Message ZevBot"></textarea>
+        <div class="field-tools">
+        <span class="field-gap"></span>
+        <button type="button" class="composer-mic" id="voice-btn" title="Voice typing" aria-label="Voice typing">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg>
+        </button>
+        <button type="submit" class="composer-send" title="Send" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+        </button>
+        </div>
+        </div>
+        <div class="voice-overlay" id="voice-overlay" hidden aria-live="polite">
+          <div class="voice-status">
+            <span class="voice-dot" aria-hidden="true"></span>
+            <span class="voice-label" id="voice-label">Voice typing…</span>
+            <span class="voice-timer" id="voice-timer">0:00</span>
+          </div>
+          <span class="voice-preview" id="voice-preview" hidden></span>
+          <div class="voice-bars" id="voice-bars" aria-hidden="true"></div>
+          <div class="voice-actions">
+            <button type="button" class="voice-act voice-cancel" id="voice-cancel" title="Cancel (Esc)" aria-label="Cancel voice typing">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+            <button type="button" class="voice-act voice-done" id="voice-done" title="Done (Enter)" aria-label="Finish voice typing">
+              <svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="voice-toast" id="voice-toast" role="status" aria-live="polite" hidden></div>
+      </form>
+    </main>
+
+    <section class="workspace" id="workspace" aria-live="polite" hidden></section>
+
+    <aside class="work-panel" id="work" aria-label="Work handed out" hidden></aside>
+
+    <aside class="details" id="details" hidden></aside>
+
+    <aside class="viewer" id="viewer" aria-label="File viewer" hidden>
+      <div class="viewer-bar">
+        <span class="viewer-icon" id="viewer-kind" aria-hidden="true"></span>
+        <span id="viewer-title"></span>
+        <a id="viewer-newtab" href="#" target="_blank" rel="noopener" title="Open in a new tab" aria-label="Open in a new tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+        <a id="viewer-download" href="#" download title="Download" aria-label="Download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></a>
+        <button type="button" id="viewer-close" title="Close" aria-label="Close viewer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="viewer-body" id="viewer-body"></div>
+    </aside>
+
+    <aside class="screen" id="screen" hidden>
+      <div id="screen-resize" role="separator" aria-label="Screen width" aria-orientation="vertical" tabindex="0"></div>
+      <div class="screen-bar">
+        <span class="screen-face" id="screen-face" aria-hidden="true"></span>
+        <span class="screen-name"><b id="screen-title"></b><small id="screen-state">Connecting…</small></span>
+        <button type="button" class="screen-take" id="screen-take">Take over</button>
+        <button type="button" class="screen-ico" id="screen-profile" title="Browser profile" aria-label="Browser profile" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.200" r="3.800"/><path d="M4.800 20c.9-3.700 3.800-5.800 7.200-5.800s6.300 2.100 7.200 5.800"/></svg></button>
+        <button type="button" class="screen-ico" id="screen-files" title="Files" aria-label="Files" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.500 5H9l2 2.500h6.500A2.500 2.500 0 0 1 20 10v6.500a2.500 2.500 0 0 1-2.500 2.500h-11A2.500 2.500 0 0 1 4 16.500z"/></svg></button>
+        <button type="button" class="screen-ico" id="screen-full" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button>
+        <button type="button" class="screen-ico" id="screen-close" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <form class="screen-nav" id="screen-nav" hidden>
+        <button type="button" class="screen-ico" data-browser="back" title="Back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button type="button" class="screen-ico" data-browser="reload" title="Reload page" aria-label="Reload page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.100-5M19 4v4h-4"/></svg></button>
+        <input id="screen-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search or enter address" aria-label="Search or enter address">
+        <button type="button" class="screen-ico" id="screen-marks" title="Bookmarks" aria-label="Bookmarks" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.400 4.900 5.400.8-3.900 3.800.9 5.400L12 16.400 7.200 18.900l.9-5.400L4.200 9.700l5.400-.8z"/></svg></button>
+      </form>
+      <div class="screen-tabs" id="screen-tabs" role="tablist" aria-label="Open tabs" hidden></div>
+      <div class="screen-menu" id="screen-menu" role="menu" hidden></div>
+      <section id="screen-profiles-panel" hidden></section>
+      <section id="screen-storage" hidden></section>
+      <div class="screen-view">
+        <iframe id="screen-frame" title="Bot screen" allow="autoplay; fullscreen; clipboard-read; clipboard-write" allowfullscreen></iframe>
+        <div class="screen-shield" id="screen-shield" title="Take over to use this computer"></div>
+        <div class="screen-msg" id="screen-msg" hidden></div>
+      </div>
+    </aside>
+  </div>
+<nav class="tabbar" id="tabbar" aria-label="Sections">
+    <a href="#view=chat" data-goto="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H9l-4 4z"/></svg><span>Chats</span></a>
+    <a href="#view=content" data-goto="content"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/></svg><span>Content</span></a>
+    <a href="#view=planner" data-goto="planner"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span>Planner</span></a>
+    <a href="#view=ads" data-goto="ads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l7 4V6l-7 4z"/><path d="M17.5 9.5a4 4 0 0 1 0 5"/></svg><span>Ads</span></a>
+    <a href="#view=websites" data-goto="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg><span>Sites</span></a>
+    <a href="#view=routines" data-goto="routines"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/></svg><span>Routines</span></a>
+  </nav>
+  </div>
+  <!-- A new bot: a ready-made one, or a name, a shape and a color of your own. -->
+  <div id="nb" class="modal-backdrop" hidden>
+    <form id="nb-form" class="modal" role="dialog" aria-modal="true" aria-labelledby="nb-title" autocomplete="off">
+      <header class="modal-head">
+        <h3 id="nb-title">New bot</h3>
+        <button id="nb-close" class="modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </header>
+      <section class="modal-body">
+        <div id="nb-ready" class="nb-ready" hidden></div>
+        <div id="nb-preview" class="nb-preview"></div>
+        <input id="nb-name" class="nb-input" maxlength="60" aria-label="Name" placeholder="Give it a name">
+        <div id="nb-shapes" class="nb-shapes"></div>
+        <div id="nb-colors" class="nb-colors"></div>
+        <p id="nb-error" class="nb-error" role="alert" hidden></p>
+      </section>
+      <footer class="modal-foot">
+        <label class="nb-btn nb-import">Import a bot file<input type="file" id="nb-import" accept=".json,application/json"></label>
+        <button id="nb-cancel" class="nb-btn" type="button">Cancel</button>
+        <button id="nb-create" class="nb-btn primary">Create</button>
+      </footer>
+    </form>
+  </div>
+  <dialog id="settings" class="app-settings" aria-labelledby="settings-title">
+    <nav id="settings-sections" aria-label="Settings sections">
+      <button type="button" data-setting="general" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>General</button>
+      <button type="button" data-setting="security" id="nav-security" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>Account & security</button>
+      <button type="button" data-setting="usage" id="nav-usage" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Usage</button>
+      <button type="button" data-setting="provider"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><rect x="7" y="7" width="10" height="10" rx="3"/></svg>AI connections</button>
+      <button type="button" data-setting="integrations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>APIs &amp; Integrations</button>
+      <button type="button" data-setting="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg>Websites</button>
+      <button type="button" data-setting="media"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></svg>Media generation</button>
+      <button type="button" data-setting="gpu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2"/><circle cx="9" cy="12" r="2.2"/><path d="M14.5 10.5h3.5M14.5 13.5h3.5M6 17v2.5M10 17v2.5M14 17v2.5M18 17v2.5"/></svg>Video rendering</button>
+      <button type="button" data-setting="permissions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>Permissions</button>
+      <button type="button" data-setting="vault"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>Vault</button>
+    </nav>
+    <section>
+      <header><h2 id="settings-title">General</h2><button type="button" class="icon-btn" id="settings-switch" aria-label="Settings sections" aria-controls="settings-sections" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button><button type="button" class="icon-btn" id="settings-close" aria-label="Close settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+      <form id="defaults-form">
+        <h3 class="settings-group">Profile</h3>
+        <div class="settings-card profile-card">
+          <span class="me-avatar photo-preview" id="photo-preview" aria-hidden="true"></span>
+          <div class="profile-photo-text"><b>Profile photo</b><small id="photo-status" role="status">A square photo works best.</small></div>
+          <div class="profile-photo-actions">
+            <button type="button" class="nb-btn" id="photo-change">Change photo</button>
+            <button type="button" class="nb-btn" id="photo-remove" hidden>Remove</button>
+          </div>
+          <input type="file" id="photo-input" accept="image/*" hidden>
+        </div>
+        <h3 class="settings-group">New bot defaults</h3>
+        <div class="settings-card">
+          <div class="settings-field"><span>Runs on</span><div id="default-harness-picker"></div></div>
+          <div class="settings-field"><span>Model</span><div id="default-model-picker"></div></div>
+        </div>
+        <button class="nb-btn primary" type="submit">Save defaults</button>
+        <div id="settings-status" role="status"></div>
+        <details class="runtime-options">
+          <summary>Advanced runtime options</summary>
+          <div class="settings-card"><div class="settings-field"><span>Codex sandbox</span><span id="shell-permission-picker"></span></div></div>
+          <p class="permission-note">This optional sandbox applies to future Codex runs. ZevBot’s action permissions apply across providers.</p>
+          <div id="runtime-result" role="status"></div>
+        </details>
+      </form>
+      <div id="usage-panel" hidden aria-live="polite"></div>
+      <div id="integrations-panel" hidden><div id="integrations-body"></div><div id="integrations-status" role="status"></div></div>
+      <div id="websites-panel" hidden><div id="websites-body"></div><div id="websites-status" role="status"></div></div>
+      <div id="media-panel" hidden>
+        <h3 class="settings-group">AI images and videos</h3>
+        <div class="settings-card media-options" role="radiogroup" aria-label="Media generation provider"></div>
+        <p class="media-note">If the chosen service fails, ZevBot tells you in chat and offers the next one; it never switches on its own. Voice always comes from ElevenLabs, and music and sound effects from the library.</p>
+        <div id="media-status" role="status" class="media-note"></div>
+      </div>
+      <div id="gpu-panel" hidden></div>
+      <div id="security-panel" hidden>
+        <p id="account-security-note" class="permission-note"></p>
+        <form id="authenticator-form" class="account-form">
+          <h3>Google Authenticator</h3>
+          <label>Current password<input id="authenticator-password" type="password" autocomplete="current-password" maxlength="1024" required></label>
+          <label id="authenticator-current-label" hidden>Current Authenticator code<input id="authenticator-current" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+          <button class="nb-btn" type="submit" id="authenticator-start">Set up Authenticator</button>
+        </form>
+        <form id="authenticator-confirm" class="account-form" hidden>
+          <p>Scan this QR code in Google Authenticator, or enter the setup key manually.</p>
+          <img id="authenticator-qr" class="authenticator-qr" alt="Authenticator setup QR code">
+          <code id="authenticator-secret" class="setup-key"></code>
+          <label>New Authenticator code<input id="authenticator-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+          <button class="nb-btn primary" type="submit">Verify and enable</button>
+        </form>
+        <div id="recovery-panel" hidden>
+          <h3>Save your recovery codes</h3>
+          <p>Each code works once if you lose your authenticator. Store these somewhere private. They will not be shown again.</p>
+          <pre id="recovery-codes"></pre>
+          <button class="nb-btn primary" type="button" id="security-continue">I've saved my codes</button>
+        </div>
+        <form id="account-form" class="account-form" hidden>
+          <h3>Account details</h3>
+          <label>Username<input id="account-username" autocomplete="username" maxlength="80" required></label>
+          <label>Email (optional)<input id="account-email" type="email" autocomplete="email" maxlength="254"></label>
+          <label>New password (leave blank to keep it)<input id="account-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024"></label>
+          <label>Current password<input id="account-current-password" type="password" autocomplete="current-password" maxlength="1024" required></label>
+          <label>Authenticator code<input id="account-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+          <button class="nb-btn primary" type="submit">Save and log out</button>
+        </form>
+        <p id="security-result" role="status"></p>
+      </div>
+      <div id="provider-form" hidden>
+        <p class="permission-note">Connect your accounts or APIs. Choose a default in General and any connected model in each bot's settings.</p>
+        <div class="ai-toolbar"><button class="nb-btn" type="button" id="add-ai">Add API</button><button class="nb-btn" type="button" id="fallback-open">Fallback order</button></div>
+        <div id="ai-connections"></div>
+        <div id="provider-result" role="status"></div>
+      </div>
+      <div id="permissions-panel" hidden>
+        <h3 class="settings-group">Before a bot acts</h3>
+        <div class="settings-card permission-card">
+        <div class="usage-row"><div><b>Share a bot file in Library</b><span id="file-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Replace a workspace file</b><span id="replace-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Delete a workspace file</b><span id="delete-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Run isolated commands</b><span id="command-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Connected app actions</b><span id="app-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Database queries</b><span id="database-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Browser actions and recording</b><span id="browser-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Use saved logins</b><span id="login-permission-picker"></span></div></div>
+        <div class="usage-row"><div><b>Server changes (root)</b><span id="server-permission-picker"></span></div></div>
+        <p class="permission-note">Always allow covers everyday server work. Wiping a disk, databases, passwords, restarts of the whole server and other websites' folders still show a card each time.</p>
+        </div>
+        <p class="permission-note" id="isolation-status"></p>
+        <div id="permission-result" role="status"></div>
+      </div>
+      <div id="vault-panel" hidden>
+        <p class="permission-note">Passwords are encrypted at rest and filled by the trusted browser broker. Models receive saved-login metadata and completion results, never password values. You can also tell any bot in chat to save a login: it is stored here and removed from the chat.</p>
+        <div id="vault-items"></div>
+        <details class="vault-new"><summary>New saved login</summary>
+          <form id="vault-form" autocomplete="off">
+            <label>Title<input name="title" required maxlength="100" placeholder="Website name" /></label>
+            <label>Website (optional)<input name="origin" type="url" placeholder="https://example.com" /></label>
+            <label>Email or username<input name="username" autocomplete="username" maxlength="1024" /></label>
+            <label>Password<input name="password" type="password" required autocomplete="new-password" maxlength="4096" /></label>
+            <label>Notes (optional)<input name="notes" maxlength="4096" autocomplete="off" /></label>
+            <button class="nb-btn primary" type="submit">Save login</button>
+          </form>
+        </details>
+        <p id="vault-result" role="status"></p>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="apps-dialog" class="apps-dialog" aria-labelledby="apps-title">
+    <header class="apps-header">
+      <h2 id="apps-title">Connect apps</h2>
+      <button type="button" class="icon-btn" id="apps-close" aria-label="Close apps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div id="apps-catalog">
+      <div class="apps-toolbar">
+        <input id="apps-search" type="search" aria-label="Search apps" placeholder="Search apps" maxlength="120" />
+        <button type="button" class="app-filter" id="apps-connected" aria-pressed="false">Connected</button>
+      </div>
+      <div id="apps-key" class="permission-note" hidden>More apps such as Slack, Notion and Google Sheets connect through your own Composio account. <button type="button" class="app-filter" id="apps-key-open">Add your Composio key</button></div>
+      <p id="apps-status" role="status"></p>
+      <div id="apps-grid" class="apps-grid"></div>
+      <button type="button" class="app-filter" id="apps-more" hidden>Show more</button>
+    </div>
+    <div id="app-detail" hidden></div>
+  </dialog>
+  <div id="sidebar-menu" class="sidebar-menu" aria-label="Sidebar actions" hidden></div>
+  <div id="agents-pop" class="agents-pop" role="dialog" aria-label="Sub-agents working" hidden></div>
+  <div id="bot-preview" class="bot-preview" role="tooltip" hidden></div>
+  <dialog id="section-dialog" class="section-dialog" aria-labelledby="section-title">
+    <form id="section-form">
+      <h2 id="section-title">New section</h2>
+      <label for="section-name">Section name</label>
+      <input id="section-name" maxlength="60" required autofocus />
+      <div id="section-error" role="alert"></div>
+      <div class="section-actions">
+        <button type="button" class="nb-btn" id="section-cancel">Cancel</button>
+        <button type="submit" class="nb-btn primary">Create section</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="api-dialog" class="ai-dialog" aria-labelledby="api-title">
+    <header><h2 id="api-title">Connect an API</h2><button class="icon-btn" type="button" data-close="api-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <form id="api-form" class="account-form" autocomplete="off">
+      <label>Name<input id="api-name" maxlength="60" required></label>
+      <div class="settings-field"><span>Protocol</span><div id="api-protocol-picker"></div></div>
+      <label>API base URL<input id="api-base" type="url" placeholder="https://api.example.com/v1" required></label>
+      <label>API key<input id="api-key" type="password" autocomplete="new-password" maxlength="8192" required></label>
+      <p class="permission-note" id="api-key-note">Your key stays encrypted on the server.</p>
+      <label>Extra model IDs (optional)<input id="api-extra" maxlength="4000" placeholder="provider/model-id, another-model" spellcheck="false" autocapitalize="off"></label>
+      <p class="permission-note">For a model the provider's list doesn't show yet. Separate IDs with commas.</p>
+      <button type="submit" class="nb-btn primary">Connect and fetch models</button>
+      <p id="api-result" role="status"></p>
+    </form>
+  </dialog>
+  <dialog id="ai-login-dialog" class="ai-dialog" aria-labelledby="ai-login-title">
+    <header><h2 id="ai-login-title">Connect account</h2><button class="icon-btn" type="button" data-close="ai-login-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <p id="ai-login-status" role="status"></p>
+    <a id="ai-login-link" class="nb-btn" target="_blank" rel="noopener noreferrer" hidden>Open sign-in</a>
+    <code id="ai-device-code" class="setup-key" hidden></code>
+    <form id="ai-code-form" class="account-form" hidden>
+      <p class="permission-note" id="ai-login-note" hidden>ZevBot runs Google's own Antigravity program with your subscription. Use it for yourself only: Google does not allow sharing one subscription, and may pause Antigravity access for use outside its terms.</p>
+      <label><span id="ai-code-label">Authorization code</span><input id="ai-code" type="password" autocomplete="new-password" maxlength="8192" required></label>
+      <button type="submit" class="nb-btn primary">Complete connection</button>
+    </form>
+    <details id="ai-token-box" hidden><summary>Use a token instead</summary>
+      <p class="permission-note">On any computer with Claude Code, run <code>claude setup-token</code>, sign in, and paste the token it prints.</p>
+      <form id="ai-token-form" class="account-form">
+        <label>Claude token<input id="ai-token" type="password" autocomplete="new-password" maxlength="8192" required></label>
+        <button type="submit" class="nb-btn">Save token</button>
+      </form>
+    </details>
+  </dialog>
+  <dialog id="update-dialog" class="ai-dialog" aria-labelledby="update-title">
+    <header><h2 id="update-title">ZevBot</h2><button class="icon-btn" type="button" data-close="update-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <p class="permission-note" id="update-now-version"></p>
+    <div class="update-notes" id="update-notes"></div>
+    <p><a id="update-link" target="_blank" rel="noopener noreferrer">Read it on GitHub</a></p>
+    <div id="update-hand" hidden><p class="permission-note" id="update-hand-why"></p><pre><code id="update-hand-code"></code></pre><p class="permission-note">Then restart ZevBot.</p></div>
+    <p id="update-state" role="status"></p>
+    <div class="dialog-actions"><button type="button" class="nb-btn primary" id="update-start">Update now</button><button type="button" class="nb-btn" id="update-check">Check for updates</button></div>
+  </dialog>
+  <dialog id="product-dialog" class="ai-dialog" aria-labelledby="product-title">
+    <header><h2 id="product-title"></h2><button class="icon-btn" type="button" data-close="product-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <p id="product-about"></p>
+    <div class="dialog-actions"><a class="nb-btn primary" id="product-open" target="_blank" rel="noopener"></a><a class="nb-btn" id="product-sign-in" target="_blank" rel="noopener">Sign in</a><button type="button" class="nb-btn quiet" id="product-hide">Hide this</button></div>
+  </dialog>
+  <dialog id="star-dialog" class="ai-dialog" aria-labelledby="star-title">
+    <header><h2 id="star-title">Is ZevBot useful to you?</h2></header>
+    <p>ZevBot is free and open source. A star on GitHub helps other people find it.</p>
+    <div class="dialog-actions"><a class="nb-btn primary" id="star-link" target="_blank" rel="noopener">Star on GitHub</a><button type="button" class="nb-btn" id="star-later">Later</button><button type="button" class="nb-btn quiet" id="star-never">No thanks</button></div>
+  </dialog>
+  <dialog id="fallback-dialog" class="ai-dialog" aria-labelledby="fallback-title">
+    <header><h2 id="fallback-title">Fallback order</h2><button class="icon-btn" type="button" data-close="fallback-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <p class="permission-note">When the selected AI reaches its limit, continue with these models in order. Your conversation and completed actions stay with the bot. New requests return to the selected AI after its limit resets.</p>
+    <label class="fallback-enable"><input type="checkbox" id="fallback-enabled"> Enable automatic fallback</label>
+    <div id="fallback-add-picker"></div>
+    <div id="fallback-list" aria-label="Fallback priority"></div>
+    <p class="permission-note">Drag the handles to reorder. Arrow buttons and keyboard arrows work too.</p>
+    <button type="button" class="nb-btn primary" id="fallback-save">Save fallback</button>
+    <p id="fallback-result" role="status"></p>
+  </dialog>
+  <script src="avatars.js?v=dev" defer></script>
+  <script src="app.js?v=dev" defer></script>
+  <script src="workspace.js?v=dev" defer></script>
+  <script src="about.js?v=dev" defer></script>
+<dialog id="notifications-dialog" class="ai-dialog compact-dialog"><button class="dialog-close" data-close="notifications-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h2>Notifications</h2><p>Get replies and permission requests while ZevBot is closed. Your phone controls notification sounds and Do Not Disturb.</p><p id="notification-status" role="status"></p><div class="ai-actions"><button class="nb-btn primary" id="push-enable">Enable on this device</button><button class="nb-btn" id="push-test">Send test</button><button class="nb-btn" id="push-disable">Disable on this device</button></div></dialog>
+<dialog id="msg-sheet" class="msg-sheet" aria-labelledby="msg-sheet-title">
+  <header class="msg-sheet-head">
+    <span class="msg-sheet-avatar" id="msg-sheet-avatar"></span>
+    <div class="msg-sheet-who"><h2 id="msg-sheet-title"></h2><p><span id="msg-sheet-kind"></span> <time id="msg-sheet-time"></time></p></div>
+    <button type="button" class="icon-btn" data-close="msg-sheet" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </header>
+  <div class="msg-sheet-body" id="msg-sheet-body"></div>
+  <div class="msg-sheet-react" id="msg-sheet-react"></div>
+  <div class="msg-sheet-actions">
+    <button type="button" data-sheet="reply"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 5 5v1"/></svg><span>Reply</span></button>
+    <button type="button" data-sheet="pin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8"/></svg><span>Pin</span></button>
+    <button type="button" data-sheet="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg><span>Copy</span></button>
+  </div>
+</dialog>
+<dialog id="report-view" class="report-view" aria-labelledby="report-title">
+  <header class="report-bar"><strong id="report-title"></strong>
+    <button type="button" class="icon-btn" id="report-comment" aria-label="Comment on this part" title="Comment"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z"/></svg></button>
+    <button type="button" class="icon-btn" id="report-pin" aria-label="Pin in the chat" title="Pin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8"/></svg></button>
+    <button type="button" class="icon-btn" id="report-share" aria-label="Share" title="Share"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m-4 4 4-4 4 4M5 13v6h14v-6"/></svg></button>
+    <button type="button" class="icon-btn" data-close="report-view" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div class="report-menu" id="report-menu" hidden><button type="button" data-share="link">Copy link</button><button type="button" data-share="file">Download as a page</button></div>
+  </header>
+  <iframe id="report-frame" title="Report" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"></iframe>
+  <div class="report-dock"><div class="report-status" id="report-status" hidden></div>
+    <div class="report-quote" id="report-quote" hidden><span></span><button type="button" aria-label="Remove quote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <form id="report-form"><input id="report-say" autocomplete="off" enterkeyhint="send" aria-label="Message"><button type="submit" id="report-send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></form></div>
+</dialog>
+<dialog id="lightbox" class="lightbox" tabindex="-1" aria-label="Preview"><header class="lightbox-head"><strong id="lightbox-title"></strong><span id="lightbox-count"></span></header><div class="lightbox-stage" id="lightbox-stage"><img id="lightbox-image" alt=""><video id="lightbox-video" controls playsinline preload="none" hidden></video><button type="button" class="lightbox-nav prev" id="lightbox-prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button><button type="button" class="lightbox-nav next" id="lightbox-next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div><div class="lightbox-strip" id="lightbox-strip" hidden></div><div class="lightbox-bar"><button type="button" class="nb-btn" id="lightbox-reply">Reply</button><a id="lightbox-download" class="nb-btn" download>Download</a><button class="nb-btn" data-close="lightbox" type="button">Close</button></div></dialog>
+<dialog id="install-dialog" class="ai-dialog compact-dialog"><button class="dialog-close" data-close="install-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h2>Install ZevBot</h2><p id="install-help"></p></dialog>
+</body>
+</html>

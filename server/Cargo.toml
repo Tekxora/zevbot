@@ -1,0 +1,49 @@
+[package]
+name = "botd"
+version = "0.1.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/Tekxora/zevbot"
+
+[[bin]]
+name = "botd"
+path = "src/main.rs"
+
+[[bin]]
+name = "botctl"
+path = "src/bin/botctl.rs"
+
+[[bin]]
+name = "zev-rootd"
+path = "src/bin/zev-rootd.rs"
+
+[[bin]]
+name = "zev-egress"
+path = "src/bin/zev-egress.rs"
+
+[[bin]]
+name = "zev-mcp"
+path = "src/bin/zev-mcp.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5.3"
+base64 = "0.22"
+sha2 = "0.10"
+totp-rs = { version = "6", features = ["qr"] }
+axum = { version = "0.8.9", features = ["ws"] }
+cap-std = "3"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["fs", "rt-multi-thread", "macros", "process", "io-util", "sync", "time", "signal", "net"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+web-push = { version = "0.11.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14.0", default-features = false }

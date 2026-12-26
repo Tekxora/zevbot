@@ -1,0 +1,68 @@
+name: check
+
+# The tests, and the installer on an empty Ubuntu as somebody with a new VPS would run it.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["app/**", "docs/**", "*.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --no-run
+      - run: cargo test -- --test-threads=4
+
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install
+        run: |
+          sudo git clone -q --bare . /srv/zevbot.git
+          sudo git -C /srv/zevbot.git update-ref refs/heads/main HEAD
+          sudo git -C /srv/zevbot.git symbolic-ref HEAD refs/heads/main
+          sudo chmod -R a+rX /srv/zevbot.git
+          sudo git config --system --add safe.directory '*'
+          sudo ZEVBOT_SOURCE=/srv/zevbot.git bash deploy/install-server.sh
+      - name: It runs, with screens and every AI program
+        run: |
+          sleep 5
+          sudo journalctl -u zevbot --no-pager | tail -30
+          sudo journalctl -u zevbot --no-pager | grep -q "Screens: on"
+          password=$(sudo sed -n 's/^AUTH_PASSWORD=//p' /home/zevbot/zevbot/.env)
+          curl -fsS -u "owner:$password" http://127.0.0.1:3000/api/ai | tee ai.json | jq '.connections'
+          jq -e '[.connections[] | select(.kind == "claude" or .kind == "codex" or .kind == "antigravity") | .installed] == [true, true, true]' ai.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/ai)" = 401
+      - name: The AI programs start in the bots' sandbox
+        run: |
+          for program in claude codex agy; do
+            sudo -u zevbot bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+              --proc /proc --dev /dev --tmpfs /tmp --tmpfs /ai-home --setenv HOME /ai-home --ro-bind /opt/zev-runtime /opt/zev-runtime \
+              --setenv PATH /opt/zev-runtime/node_modules/.bin:/opt/zev-runtime/bin:/usr/local/bin:/usr/bin:/bin $program --version
+          done
+      - name: A second run with a domain keeps the settings and turns the login page on
+        run: |
+          before=$(sudo grep AUTH_PASSWORD /home/zevbot/zevbot/.env)
+          sudo env ZEVBOT_SOURCE=/srv/zevbot.git ZEVBOT_COMPUTER=off bash deploy/install-server.sh bots.example.com
+          test "$before" = "$(sudo grep AUTH_PASSWORD /home/zevbot/zevbot/.env)"
+          sudo grep -x 'ZEV_OWNER_LOGIN=on' /home/zevbot/zevbot/.env
+          sudo cat /etc/caddy/Caddyfile
+          systemctl is-active zevbot caddy

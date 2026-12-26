@@ -1,0 +1,107 @@
+name: android-apk
+
+# Checks the app. Signs and publishes an APK only where signing is set up (see app/README.md).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write # only to update the apk-builds branch
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+      - name: Build and verify stable APK
+        if: vars.ZEV_ANDROID_CERT_SHA256 != ''
+        env:
+          ZEV_URL: ${{ vars.ZEV_URL }}
+          ZEV_ANDROID_KEYSTORE_B64: ${{ secrets.ZEV_ANDROID_KEYSTORE_B64 }}
+          ZEV_ANDROID_STORE_PASSWORD: ${{ secrets.ZEV_ANDROID_STORE_PASSWORD }}
+          ZEV_ANDROID_CERT_SHA256: ${{ vars.ZEV_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${ZEV_ANDROID_KEYSTORE_B64:?Missing release keystore}"
+          : "${ZEV_ANDROID_STORE_PASSWORD:?Missing keystore password}"
+          : "${ZEV_ANDROID_CERT_SHA256:?Missing certificate fingerprint}"
+          export ZEV_ANDROID_STORE="$RUNNER_TEMP/zev-release.p12"
+          trap 'rm -f "$ZEV_ANDROID_STORE"' EXIT
+          printf '%s' "$ZEV_ANDROID_KEYSTORE_B64" | base64 --decode > "$ZEV_ANDROID_STORE"
+          unset ZEV_ANDROID_KEYSTORE_B64
+          code=$((30000000 + GITHUB_RUN_NUMBER))
+          flutter build apk --release --build-number="$code" --build-name="1.0.$GITHUB_RUN_NUMBER" --dart-define=ZEV_URL="$ZEV_URL"
+          unset ZEV_ANDROID_STORE_PASSWORD
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          export PATH="$(dirname "$tools"):$PATH"
+          bash verify-apk.sh build/app/outputs/flutter-apk/app-release.apk "$code"
+          echo "APK_CODE=$code" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        if: vars.ZEV_ANDROID_CERT_SHA256 != ''
+        with:
+          name: zev-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      # Latest APK on its own branch (one commit, replaced each build). A push by
+      # GITHUB_TOKEN starts no workflow, and nothing deploys from this branch.
+      - name: Publish APK to apk-builds branch
+        if: vars.ZEV_ANDROID_CERT_SHA256 != ''
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Do not let a rerun publish a stale or lower-numbered APK.
+          previous=$(git ls-remote origin refs/heads/apk-builds | cut -f1)
+          if [[ -n "$previous" ]]; then
+            git fetch --depth=1 --filter=blob:none origin "$previous"
+            if git cat-file -e "$previous:VERSION_CODE" 2>/dev/null; then
+              last=$(git show "$previous:VERSION_CODE")
+              [[ "$last" =~ ^[0-9]+$ && "$APK_CODE" -gt "$last" ]] || exit 1
+            fi
+          fi
+          out="$RUNNER_TEMP/apk-builds"
+          mkdir -p "$out"
+          cp app/build/app/outputs/flutter-apk/app-release.apk "$out/zev.apk"
+          echo "$GITHUB_SHA" > "$out/COMMIT"
+          cd "$out"
+          git init -q -b apk-builds
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "$APK_CODE" > VERSION_CODE
+          git add zev.apk COMMIT VERSION_CODE
+          git commit -qm "ZevBot APK from ${GITHUB_SHA::7}"
+          git push -q --force-with-lease="refs/heads/apk-builds:$previous" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" apk-builds

@@ -1,0 +1,329 @@
+# A recorded coding run, main loop only: seconds since the owner's message, then the kind of row.
+# model <request chars>; summary; plan; knowledge; edit-view <paths>; edit-search; edit-change; shell-read; shell-change;
+# other <tool>. A trailing R marks a call the old read budget refused. Paths and commands are left out.
+5 model 49689
+5 knowledge
+5 knowledge
+14 model 59425
+14 knowledge
+14 knowledge
+17 model 67264
+19 other repo
+27 model 67717
+27 other repo
+34 model 68237
+34 shell-batch
+38 model 70703
+38 shell-batch
+47 model 72895
+47 shell-read
+51 model 74240
+51 shell-change
+66 model 75802
+66 edit-view 1
+70 model 100982
+70 edit-view 1
+76 model 115460
+76 edit-view 1
+85 model 135513
+85 edit-view 1
+91 model 145853
+91 edit-search
+107 summary
+124 model 141351
+124 edit-view 1
+130 model 157312
+131 edit-view 1
+142 model 148740
+142 edit-view 1
+166 model 156523
+166 edit-view 1
+173 summary
+179 model 151508
+179 edit-view 1
+198 model 151547
+198 edit-view 1
+204 model 143949
+204 edit-view 1
+218 model 156313
+218 edit-search
+226 summary
+237 model 128189
+237 plan
+251 model 132262
+252 shell-change
+252 other database
+293 model 135690
+293 shell-change
+319 model 136850
+319 shell-batch
+347 model 141293
+347 edit-view 1
+347 shell-batch
+355 model 145158
+355 edit-view 1
+363 summary
+378 model 68840
+379 edit-view 1
+407 model 90540
+407 edit-view 1
+407 edit-search
+457 model 103852
+457 edit-view 1
+457 edit-search
+468 model 126559
+468 edit-view 1
+468 edit-search R
+493 model 138549
+493 edit-view 1 R
+493 shell-batch R
+535 model 149072
+535 edit-failed
+540 model 159532
+540 shell-read R
+551 summary
+562 model 92675
+562 edit-view 1 R
+574 model 94830
+578 shell-change
+586 model 96264
+586 edit-view 1
+599 model 121846
+599 shell-read
+615 model 123715
+615 edit-view 1
+638 model 151635
+638 edit-view 1
+638 shell-batch
+646 summary
+652 model 130643
+652 shell-batch
+652 shell-batch
+669 model 139639
+669 shell-batch
+669 shell-batch
+684 model 150228
+684 shell-batch
+684 shell-batch
+707 model 158865
+707 shell-batch R
+707 shell-batch R
+713 summary
+717 model 69727
+717 edit-view 1 R
+730 model 71080
+730 edit-failed
+738 model 75811
+738 edit-change
+742 model 76841
+742 edit-view 1
+747 model 89384
+747 edit-view 1
+761 model 118133
+761 shell-batch
+761 shell-batch
+770 model 131577
+770 edit-view 1
+776 model 141606
+776 shell-batch
+783 model 147159
+783 shell-batch
+799 model 150779
+800 shell-change
+807 model 158877
+807 shell-batch
+815 summary
+819 model 79666
+819 shell-batch
+825 model 83658
+825 shell-read
+830 model 86319
+830 edit-view 1
+835 model 109825
+835 edit-view 1
+846 model 126244
+846 edit-view 1
+856 model 140679
+856 edit-view 1
+867 summary
+884 model 117125
+885 shell-batch
+899 model 122027
+899 shell-read R
+923 model 123854
+923 edit-view 1
+932 model 142722
+932 edit-search R
+946 model 146771
+946 edit-change
+954 model 151978
+955 shell-batch
+966 model 157441
+966 other database
+971 model 158964
+971 shell-batch
+978 summary
+982 model 74379
+982 edit-view 1
+986 model 95449
+986 shell-batch
+997 model 100816
+997 edit-view 1
+1012 model 115022
+1012 edit-view 1
+1020 model 130419
+1020 shell-read
+1028 model 133831
+1028 edit-view 1
+1039 model 148360
+1039 edit-view 1
+1047 summary
+1061 model 105821
+1061 edit-view 1
+1075 model 119692
+1075 edit-view 1 R
+1089 model 125494
+1089 plan
+1105 model 130219
+1105 shell-change
+1142 model 142704
+1142 shell-batch
+1153 model 157843
+1153 shell-batch
+1155 summary
+1165 model 92079
+1165 shell-batch
+1177 model 100048
+1177 shell-batch
+1183 model 119888
+1183 shell-batch
+1193 model 128846
+1193 shell-change
+1201 summary
+1207 model 140489
+1207 shell-batch
+1233 model 152877
+1233 shell-batch
+1238 model 155603
+1238 shell-batch
+1247 summary
+1255 model 139264
+1255 shell-read
+1260 model 141907
+1261 shell-read
+1268 model 145423
+1268 shell-batch
+1274 model 151531
+1274 shell-batch
+1278 model 157840
+1278 shell-read
+1287 summary
+1293 model 68262
+1293 shell-read R
+1300 model 69160
+1300 edit-view 1
+1306 model 82770
+1306 other repo
+1306 knowledge
+1306 knowledge
+1306 knowledge
+1326 model 99086
+1326 plan
+1326 edit-view 1 R
+1333 model 106447
+1333 edit-view 1
+1339 model 122550
+1339 edit-search R
+1353 model 123582
+1353 edit-change
+1359 model 132223
+1359 shell-batch
+1363 model 135201
+1363 edit-view 1
+1374 summary
+1379 model 134345
+1379 shell-batch
+1384 model 140666
+1385 shell-batch
+1406 model 157704
+1406 shell-batch
+1416 summary
+1422 model 146985
+1423 shell-read
+1432 model 149251
+1432 shell-batch
+1440 model 156306
+1440 shell-batch
+1457 model 159700
+1457 other database
+1464 summary
+1468 model 82651
+1468 edit-failed
+1493 model 83456
+1493 edit-failed
+1496 model 84138
+1496 edit-failed
+1504 model 85752
+1504 plan
+1508 model 89671
+1508 shell-batch
+1528 model 99274
+1529 shell-change
+1534 model 109430
+1534 shell-batch
+1544 model 117499
+1544 shell-batch
+1556 model 127743
+1556 other database
+1579 model 133133
+1579 shell-change
+1612 summary
+1616 model 151859
+1616 shell-batch
+1624 model 155253
+1624 shell-batch
+1629 model 158896
+1629 shell-read
+1670 summary
+1677 model 133635
+1677 knowledge
+1677 knowledge
+1677 knowledge
+1677 knowledge
+1677 other repo
+1703 model 153348
+1703 plan
+1703 shell-batch
+1713 summary
+1718 model 72303
+1718 edit-search
+1718 edit-search
+1725 model 92107
+1725 edit-view 1
+1725 other database
+1732 model 110795
+1732 edit-search
+1732 shell-batch
+1743 model 119335
+1743 shell-batch
+1770 model 130952
+1770 edit-search R
+1770 shell-batch
+1783 model 144186
+1783 shell-batch R
+1783 other database
+1798 model 149860
+1798 shell-batch R
+1828 model 155929
+1828 shell-batch R
+1840 summary
+1851 model 84087
+1851 edit-view 1 R
+1856 model 87833
+1858 shell-change
+1867 model 89675
+1867 edit-view 1
+1872 model 111700
+1872 shell-batch
+1884 model 117212
+1884 shell-batch

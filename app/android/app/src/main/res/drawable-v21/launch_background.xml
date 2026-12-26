@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ZevBot's splash: the app's dark background with the ZevBot icon in the middle. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/zev_icon_background" />
+    <item>
+        <bitmap android:gravity="center" android:src="@mipmap/launch_image" />
+    </item>
+</layer-list>

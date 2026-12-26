@@ -1,0 +1,50 @@
+# Video production
+
+> Making ads, product explainers, tutorials and social videos: the brief and brand style first, word timings from the voice, a shot for every line, clean screen recordings, `video_assemble`, then a check of real frames before `share`.
+
+## 0. The owner's brief wins
+Everything below is a starting point. When the brief, the brand style or the owner's memory says something else (pacing, music level, voice speed, repeated clips, long static shots), do that. Three things always hold: no error pages in a finished video, no real customer data on screen, and no hand-written raw-frame ffmpeg pipes.
+
+## 1. Style first
+Call `content_list_styles` and read the brand's style before recording or writing code. If there is none, propose one in two lines (look, pace, voice, music, language), ask once, and save what the owner answers. Never assume a look, voice, voice speed or language.
+
+## 2. The voice sets the timing
+- New voice: `voice_generate`. A file the owner gave: `voice_transcribe`.
+- Read the phrase times with `voice_timings` before you record or cut anything.
+- A line about an idea or a promise works best with motion graphics or type. A line about a feature works best with that feature live on screen, in the order it is spoken.
+
+## 3. Motion graphics
+- Centre headings with flexbox. With wide `letter-spacing`, add the same amount as left padding, or the heading sits off centre.
+- Backgrounds and scrims cover the whole frame, so no edge shows across a card.
+- Look at several moments of every reveal animation: stray flashes hide between the first and last frame.
+- After fixing a layout, render again. Never patch an old render back in.
+
+## 4. Screen recordings (`record_screen`)
+- Before start: sign in with a demo account, close popups, cookie banners and "Restore pages?", clear old results from the screen, and use the full 1920x1080 window. To move inside a panel, scroll the panel (`browser scroll` with `ref`), not the window.
+- Pass `targetDurationSec` (8 to 15) and begin the main action within 1.5 s. Do the steps in the order the voice says them.
+- Typing: the empty input box must be fully visible before you start, and the text must grow frame by frame. If it appears at once, record again. Keep the shot about a second past the send, so the viewer sees it arrive.
+- After stop: look at `startFramePath` and `preview_sheet`, and use `action_timeline` for exact times.
+
+## 5. Assembly (`video_assemble`)
+- Start each segment where the right screen is really visible, not only where the click happened: pages need a moment to load. A tutorial never jumps back to an earlier step.
+- `kind: "ui"` keeps the full width of the page and removes the browser bar. On wide pages keep `pushInPct` small (0.02 to 0.04).
+- For a panel at one side use `focus` on that side with `startZoom` 1.0 and little push-in, so neither side is cut to a sliver.
+- Skip waiting time with a cut: one segment for the question, one for the answer.
+- Cut in the pauses of `voice_timings`. Avoid shots under a second and words that run over a cut. Set `allowDuplicateClips` only when a repeat is wanted.
+- Starting levels: voice -14 LUFS, music -26 dB with ducking, effects -18 to -22 dB. The style or the brief can change each of them.
+
+## 6. Heavy renders run on the GPU
+When the `gpu` tool is in your list, every full render goes through it, not through `job` or `shell` on the server: browser or three.js frame renders, Remotion, Blender, upscaling, long encodes.
+1. Send the project folder in `files`; borrowed folders that it links to come along. Leave old renders and unused recordings out.
+2. Render a short part first (5 to 10 seconds) in `gpu`, look at its frames, then run the full length in a second `gpu` call: the machine is still warm and nothing is sent twice.
+3. Use its CPUs: 8 to 10 parallel chunks, not the 1 or 2 used on the server.
+4. Bring back only the finished files in `outputs`, then check them here with `video_inspect`.
+Stills and tests under 3 minutes stay in `shell`. If `gpu` says no GPU is available, run the same command with `job` here and tell the owner it will take longer.
+
+## 7. Look before you share
+- Call `video_inspect` with `timestamps` for the moments that matter: every reveal, the start, middle and end of each screen segment, each typing shot and the end card. Open the frames and `voBeatSheet` with `view_image`.
+- Check: no popups or error pages, centred type, no flashes or seams, nothing cut at an edge, every picture matches the words spoken over it, no sudden loud sound.
+- Act on every advisory unless the brief asked for that effect. `passed: true` only means no critical defect: if an advisory stays open, name it and say why.
+
+## 8. Get better
+Keep what you learn in memory: what the owner approved or changed, and why, per brand. Before the next video read it and apply it. A lesson about one brand is not a rule for another.

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive,nosnippet,noimageindex">
+  <title>Log in · ZevBot</title>
+  <link rel="stylesheet" href="/entry.css">
+<link rel="manifest" href="/manifest.webmanifest" /><link rel="apple-touch-icon" href="/icon-192.png" /><meta name="theme-color" content="#171717" />
+</head>
+<body>
+  <main>
+  <section class="card" aria-labelledby="login-title">
+    <img src="/icon-192.png" alt="" width="56" height="56">
+    <h1 id="login-title">Log in to ZevBot</h1>
+    <form id="login-form">
+      <label for="identifier">Email or username</label>
+      <input id="identifier" name="username" autocomplete="username" maxlength="254" required autofocus>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+      <button class="submit" type="submit">Log in</button>
+    </form>
+    <form id="code-form" hidden>
+      <label for="code">Authenticator code</label>
+      <input id="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}|[a-f0-9]{32}" maxlength="32" required>
+      <p>Enter your six-digit code or an unused recovery code.</p>
+      <button class="submit" type="submit">Verify</button>
+    </form>
+    <p id="login-error" role="alert"></p>
+  </section>
+  </main>
+  <script src="/entry.js"></script>
+</body>
+</html>

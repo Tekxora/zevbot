@@ -1,0 +1,29 @@
+# What belongs to one owner: keys, notes, the database, the bots' files
+/private/
+/data/
+/workspace/
+.env*
+!.env.example
+secrets/
+*.key
+*.pem
+*.jks
+*.keystore
+*.p12
+*.sqlite*
+
+# What a build or a test makes
+/target/
+build/
+dist/
+node_modules/
+app/android/.kotlin/
+playwright-report/
+test-results/
+*.log
+
+# What an editor or the Mac leaves
+.DS_Store
+.idea/
+.vscode/
+*.swp

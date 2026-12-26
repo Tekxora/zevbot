@@ -1,0 +1,3 @@
+tags:
+  screens:
+    skip: "Draws screenshots; run with: flutter test --run-skipped -t screens"
