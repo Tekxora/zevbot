@@ -72,8 +72,17 @@ fi
 )
 chmod -R a+rX "$runtime"
 # In a system folder: the bots' sandbox does not see home folders.
-curl -fsSL https://antigravity.google/cli/install.sh -o "$work/agy.sh" && bash "$work/agy.sh" --dir /usr/local/bin </dev/null ||
+# Google's installer gets a home folder of its own, and the program is then moved to its place.
+mkdir "$work/agy"
+curl -fsSL https://antigravity.google/cli/install.sh -o "$work/agy.sh" &&
+  HOME=$work/agy bash "$work/agy.sh" --dir "$work/agy/bin" </dev/null >/dev/null || true
+agy=$(find "$work/agy" -type f -name agy -size +1M | head -1)
+if [ -n "$agy" ]; then
+  install -m 755 "$agy" /usr/local/bin/.agy.new
+  mv -f /usr/local/bin/.agy.new /usr/local/bin/agy
+else
   echo "Google Antigravity was not installed. Everything else works without it."
+fi
 
 say "Building ZevBot (5 to 20 minutes)"
 as_user 'test -x .cargo/bin/cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null'

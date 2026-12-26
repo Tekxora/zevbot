@@ -325,7 +325,9 @@ async fn serve() {
     let found = adapters::installed();
     println!("ZevBot is at http://{host}:{port}");
     println!("AI programs found: {}", if found.is_empty() { "none".into() } else { found.join(", ") });
-    if app.screens.is_none() {
+    if app.screens.is_some() {
+        println!("Screens: on.");
+    } else {
         println!("The bots have no screens of their own; for those, install Xvfb and openbox.");
     }
     tokio::spawn(leave_in_order(app.clone()));

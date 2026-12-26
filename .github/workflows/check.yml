@@ -50,6 +50,7 @@ jobs:
         run: |
           sleep 5
           sudo journalctl -u zevbot --no-pager | tail -30
+          ls -la /usr/local/bin
           sudo journalctl -u zevbot --no-pager | grep -q "Screens: on"
           password=$(sudo sed -n 's/^AUTH_PASSWORD=//p' /home/zevbot/zevbot/.env)
           curl -fsS -u "owner:$password" http://127.0.0.1:3000/api/ai | tee ai.json | jq '.connections'
