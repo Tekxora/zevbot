@@ -822,8 +822,13 @@ pub fn start_sync(app: AppState) {
 pub async fn sync_sites(State(app): State<AppState>) -> Res {
     static GATE: tokio::sync::Mutex<i64> = tokio::sync::Mutex::const_new(0);
     let mut last = GATE.lock().await;
-    if now() - *last < 60_000 {
-        return Ok(Json(json!({"ok":true,"coalesced":true})));
+    let never_synced = app
+        .db
+        .conn()
+        .query_row("SELECT EXISTS(SELECT 1 FROM websites WHERE enabled = 1 AND gsc_site_url <> '' AND last_sync_at IS NULL)", [], |r| r.get::<_, bool>(0))
+        .unwrap_or(false);
+    if now() - *last < 60_000 && !never_synced {
+        return Ok(Json(json!({"ok":true,"coalesced":true,"synced":0,"analytics":0,"ideasAdded":0,"errors":[]})));
     }
     let creds = ensure_token(&app.cfg.data_dir).await.map_err(bad)?;
     let http = client().map_err(bad)?;
@@ -957,7 +962,7 @@ pub async fn sync_sites(State(app): State<AppState>) -> Res {
         }
     }
 
-    if errors.is_empty() {
+    if errors.is_empty() && synced + analytics > 0 {
         *last = now();
     }
     notify(&app);

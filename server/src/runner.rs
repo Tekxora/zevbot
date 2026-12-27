@@ -2331,6 +2331,11 @@ fn quality_prompt(bot: &Bot) -> String {
 - Batch independent read-only calls into a single turn instead of spending one round per call. After diagnosis, post the plan with the plan tool for multi-step work and mark each step as you start it.\n\
 - An owner message marked OWNER OVERRIDE during a run beats every standing rule here, in skills and in your plan: do what it says at once.",
     );
+    if !crate::broker::missing_packs_for(profile).is_empty() {
+        out.push_str(
+            "\n- You can use every tool ZevBot has. The ones outside your usual work come in packs: call `enable_tools` with the pack and go on. Never tell the owner that you lack a tool, and never leave work undone for it, before you have done that.",
+        );
+    }
     if matches!(profile, crate::broker::BotProfile::Generalist | crate::broker::BotProfile::Video) {
         out.push_str(
             "\n- Before creating or editing any video, read the `video-production` skill with `knowledge`, check Brand Styles (`content_list_styles`), get word-level VO timings (`voice_transcribe` / `voice_timings`), assemble with `video_assemble`, and verify with `video_inspect` before calling `share`.",
@@ -2340,7 +2345,7 @@ fn quality_prompt(bot: &Bot) -> String {
         out.push_str("\n- ");
         out.push_str(gpu);
     }
-    if matches!(profile, crate::broker::BotProfile::Generalist) {
+    if matches!(profile, crate::broker::BotProfile::Generalist | crate::broker::BotProfile::Dev) {
         out.push_str(
             "\n- Clean, minimal diffs: change only what the task needs and follow the existing code's patterns, naming and style. No dead, commented-out, duplicated, placeholder or speculative code, no debug leftovers, no hacks or disabled checks.\n\
 - Every behaviour change ships with tests that fail before it and pass after it; UI changes also with screenshots in light and dark.\n\

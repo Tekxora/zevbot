@@ -837,6 +837,10 @@ addEventListener("resize", () => { if (!$("agents-pop").hidden) placeAgents(); }
 // The chat is redrawn on every streamed word, so it is patched, not rebuilt: each message is
 // one keyed block that is only replaced when its own markup changes.
 let pillKey = "";
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4));
+  return .2126 * r + .7152 * g + .0722 * b;
+}
 function renderChat(keepScroll) {
   const b = bot(activeId);
   const el = $("messages");
@@ -844,7 +848,13 @@ function renderChat(keepScroll) {
   const previousTop = el.scrollTop;
   const atBottom = belowView(el) < 80;
   const accent = /^#[0-9a-f]{6}$/i.test(b.color) ? b.color : "#2f72e4";
-  document.querySelector(".chat").style.setProperty("--bot-accent", accent === "#f5f5f5" ? "#2f72e4" : accent);
+  const chat = document.querySelector(".chat");
+  chat.style.setProperty("--bot-accent", accent === "#f5f5f5" ? "#2f72e4" : accent);
+  // Your messages carry the bot's colour, as in the app; a colour that would hardly show gives way to ZevBot's green.
+  const light = luminance(accent);
+  const plain = light > .72 || (document.documentElement.dataset.theme === "dark" && light < .03);
+  chat.style.setProperty("--bot-fill", plain ? "var(--z-accent)" : accent);
+  chat.style.setProperty("--bot-ink", !plain && light > .4 ? "#04210f" : "#fff");
   const key = JSON.stringify([b.id, b.name, b.color, b.shape, !!b.working]);
   if (key !== pillKey) {
     pillKey = key;
@@ -3889,6 +3899,30 @@ $("messages").addEventListener("scroll", updateScrollBtn);
 $("scroll-down").addEventListener("click", () => $("messages").scrollTo({ top: $("messages").scrollHeight }));
 
 
+// An eye in every password field, also in forms that are drawn later.
+function addEyes(root = document) {
+  for (const input of root.querySelectorAll('input[type="password"]:not([data-eye])')) {
+    input.dataset.eye = "";
+    const focused = document.activeElement === input;
+    const wrap = document.createElement("span");
+    wrap.className = "pw-wrap";
+    const eye = document.createElement("button");
+    eye.type = "button"; eye.className = "pw-eye"; eye.ariaPressed = "false"; eye.title = eye.ariaLabel = "Show password";
+    eye.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/><path class="slash" d="M4 4l16 16"/></svg>';
+    const show = (on) => { input.type = on ? "text" : "password"; eye.ariaPressed = String(on); eye.title = eye.ariaLabel = on ? "Hide password" : "Show password"; };
+    eye.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); show(input.type === "password"); });
+    // Sent or cleared forms never leave a password readable.
+    input.form?.addEventListener("submit", () => show(false));
+    input.form?.addEventListener("reset", () => show(false));
+    input.replaceWith(wrap);
+    wrap.append(input, eye);
+    if (focused) input.focus();
+  }
+}
+addEyes();
+new MutationObserver(() => addEyes()).observe(document.body, { childList: true, subtree: true });
+// Authenticator shows its code as "123 456".
+const digits = (id) => $(id).value.replace(/\s+/g, "");
 async function loadAccount() {
   try {
     const a = await api("GET", "/api/auth/status");
@@ -3908,7 +3942,7 @@ async function securitySubmit(event, path, body, success) {
   finally { event.submitter.disabled = false; }
 }
 $("authenticator-form").addEventListener("submit", (event) => securitySubmit(event, "/api/auth/setup", {
-  password: $("authenticator-password").value, code: $("authenticator-current").value,
+  password: $("authenticator-password").value, code: digits("authenticator-current"),
 }, async (data) => {
   $("authenticator-form").reset();
   const qr = $("authenticator-qr");
@@ -3917,7 +3951,7 @@ $("authenticator-form").addEventListener("submit", (event) => securitySubmit(eve
   try { await qr.decode(); }
   catch { $("security-result").textContent = "The QR image could not load. Enter the setup key above manually in Google Authenticator."; }
 }));
-$("authenticator-confirm").addEventListener("submit", (event) => securitySubmit(event, "/api/auth/confirm", { code: $("authenticator-code").value }, async (data) => {
+$("authenticator-confirm").addEventListener("submit", (event) => securitySubmit(event, "/api/auth/confirm", { code: digits("authenticator-code") }, async (data) => {
   $("authenticator-confirm").reset(); $("authenticator-confirm").hidden = true;
   $("authenticator-qr").removeAttribute("src"); $("authenticator-secret").textContent = "";
   $("authenticator-form").hidden = true; $("account-form").hidden = true;
@@ -3927,7 +3961,7 @@ $("security-continue").addEventListener("click", () => location.reload());
 $("account-form").addEventListener("submit", async (event) => {
   event.preventDefault(); event.submitter.disabled = true; $("security-result").textContent = "";
   try {
-    await api("PATCH", "/api/auth/account", { username: $("account-username").value, email: $("account-email").value, password: $("account-password").value, currentPassword: $("account-current-password").value, code: $("account-code").value });
+    await api("PATCH", "/api/auth/account", { username: $("account-username").value, email: $("account-email").value, password: $("account-password").value, currentPassword: $("account-current-password").value, code: digits("account-code") });
     $("account-form").reset(); location.assign("/");
   } catch (e) { $("security-result").textContent = e.message; }
   finally { event.submitter.disabled = false; }

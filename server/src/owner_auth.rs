@@ -88,6 +88,24 @@ pub fn token() -> String {
 fn fingerprint(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
+/// A code without the spaces people put in it.
+fn tidy_code(code: &str) -> String {
+    code.chars().filter(|c| !c.is_whitespace()).collect()
+}
+/// What to tell a signed-in owner whose code was refused. Only for those who are already in.
+fn code_refused(code: &str, used_before: bool) -> ApiError {
+    let why = if tidy_code(code).len() != 6 {
+        "Enter the six digits from your Authenticator app"
+    } else if used_before {
+        "Wait for the next Authenticator code (this code was just used)"
+    } else {
+        "Authenticator code is incorrect. Check that your phone's time is set automatically"
+    };
+    ApiError(StatusCode::UNAUTHORIZED, why.into())
+}
+fn wrong_password(e: ApiError) -> ApiError {
+    if e.0 == StatusCode::UNAUTHORIZED { ApiError(e.0, "Current password is incorrect".into()) } else { e }
+}
 fn denied() -> ApiError {
     ApiError(
         StatusCode::UNAUTHORIZED,
@@ -285,6 +303,8 @@ impl OwnerAuth {
         id
     }
     fn factor(&self, account: &mut Account, code: &str, recovery: bool) -> Result<(), ApiError> {
+        // Authenticator shows "123 456", and people type or paste it like that.
+        let code = &tidy_code(code);
         if recovery && code.len() == 32 {
             let digest = fingerprint(code);
             if let Some(i) = account
@@ -313,6 +333,20 @@ impl OwnerAuth {
         .filter(|s| account.last_step.is_none_or(|last| *s > last))
         .ok_or_else(denied)?;
         account.last_step = Some(step);
+        Ok(())
+    }
+    /// `factor` for an owner who is signed in: says what is wrong with the code.
+    fn own_factor(&self, account: &mut Account, code: &str) -> Result<(), ApiError> {
+        let last = account.last_step.take();
+        let right = self.factor(account, code, false);
+        let used = right.is_ok() && last.is_some_and(|l| account.last_step.is_none_or(|step| step <= l));
+        if right.as_ref().is_err_and(|e| e.0 != StatusCode::UNAUTHORIZED) {
+            return right;
+        }
+        if right.is_err() || used {
+            account.last_step = last;
+            return Err(code_refused(code, used));
+        }
         Ok(())
     }
     async fn password(&self, body: &Value, field: &str) -> Result<String, ApiError> {
@@ -471,14 +505,14 @@ pub async fn status(headers: HeaderMap) -> Res {
 pub async fn setup(headers: HeaderMap, Json(body): Json<Value>) -> Res {
     let m = manager();
     m.limit(&headers)?;
-    let hash = m.password(&body, "password").await?;
+    let hash = m.password(&body, "password").await.map_err(wrong_password)?;
     let mut a = m.account.lock().unwrap();
     if hash != a.password {
         return Err(denied());
     }
     if a.totp.is_some() {
         let mut updated = a.clone();
-        m.factor(&mut updated, body["code"].as_str().unwrap_or(""), false)?;
+        m.own_factor(&mut updated, body["code"].as_str().unwrap_or(""))?;
         m.persist(&updated)?;
         *a = updated;
     }
@@ -514,13 +548,13 @@ pub async fn confirm(headers: HeaderMap, Json(body): Json<Value>) -> Result<Resp
         .as_ref()
         .filter(|(_, e)| *e > now())
         .ok_or_else(denied)?;
-    let code = body["code"].as_str().unwrap_or("");
+    let code = tidy_code(body["code"].as_str().unwrap_or(""));
     if code.len() != 6 {
-        return Err(denied());
+        return Err(code_refused(&code, false));
     }
     let step = totp(secret, &a.username)?
-        .check(code, now())
-        .ok_or_else(denied)?;
+        .check(&code, now())
+        .ok_or_else(|| code_refused(&code, false))?;
     let _ = expires;
     let recovery: Vec<_> = (0..8).map(|_| token()[..32].to_string()).collect();
     let mut updated = a.clone();
@@ -551,7 +585,7 @@ pub async fn update(headers: HeaderMap, Json(body): Json<Value>) -> Result<Respo
     if !authorized(&headers, true) {
         return Err(denied());
     }
-    let hash = m.password(&body, "currentPassword").await?;
+    let hash = m.password(&body, "currentPassword").await.map_err(wrong_password)?;
     let username = body["username"].as_str().unwrap_or("").trim().to_string();
     let email = body["email"].as_str().unwrap_or("").trim().to_string();
     if username.is_empty()
@@ -581,7 +615,7 @@ pub async fn update(headers: HeaderMap, Json(body): Json<Value>) -> Result<Respo
         return Err(denied());
     }
     let mut updated = a.clone();
-    m.factor(&mut updated, body["code"].as_str().unwrap_or(""), false)?;
+    m.own_factor(&mut updated, body["code"].as_str().unwrap_or(""))?;
     updated.username = username;
     updated.email = email;
     if let Some(hash) = new_hash {
@@ -651,8 +685,16 @@ mod tests {
             hashing: tokio::sync::Semaphore::new(2),
         };
         let code = totp(&secret, "owner").unwrap().generate(now()).to_string();
-        assert!(m.factor(&mut a, &code, false).is_ok());
+        let spaced = format!("{} {}", &code[..3], &code[3..]);
+        assert!(m.factor(&mut a, &spaced, false).is_ok(), "a space inside the code is fine");
         assert!(m.factor(&mut a, &code, false).is_err());
+        // Signed in, the owner is told what is wrong; the used code still does not count.
+        let step = a.last_step;
+        assert!(m.own_factor(&mut a, &code).unwrap_err().1.contains("next Authenticator code"));
+        assert!(m.own_factor(&mut a, "12").unwrap_err().1.contains("six digits"));
+        assert_eq!(a.last_step, step);
+        a.last_step = None;
+        assert!(m.own_factor(&mut a, &spaced).is_ok());
         assert!(
             m.factor(&mut a, "01234567890123456789012345678901", true)
                 .is_ok()

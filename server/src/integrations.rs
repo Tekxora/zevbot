@@ -176,7 +176,7 @@ pub fn gemini_api_key(data: &Path) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-#[allow(dead_code)]
+/// The GitHub token: Settings first, then GH_TOKEN.
 pub fn github_token(data: &Path) -> Option<String> {
     let s = load(data);
     let (v, _) = resolve_pair(&s.github_token, "GH_TOKEN");

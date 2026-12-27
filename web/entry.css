@@ -16,3 +16,9 @@ input:focus{border-color:light-dark(#047653,#47d6ad)}
 p{margin:6px 0;font-size:13px;line-height:1.5;color:light-dark(#475569,#b4b4b4)}
 #login-error{min-height:20px;margin-top:16px;color:light-dark(#b91c1c,#fca5a5)}
 @media(max-width:420px){.card{padding:30px 24px}}
+.pw-wrap{position:relative;display:block}
+.pw-wrap>input{padding-right:50px}
+.pw-eye{position:absolute;right:6px;top:50%;translate:0 -50%;width:40px;height:40px;padding:0;border:0;border-radius:12px;background:transparent;color:light-dark(#475569,#b4b4b4);display:grid;place-items:center;cursor:pointer}
+.pw-eye:focus-visible{outline:2px solid currentColor;outline-offset:-4px}
+.pw-eye svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pw-eye[aria-pressed=false] .slash{display:none}

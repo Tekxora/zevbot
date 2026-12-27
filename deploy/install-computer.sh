@@ -92,7 +92,7 @@ live_view() {
 }
 
 # Browsers are what fills a small server's memory. Swap gives it room, and when that is not enough,
-# earlyoom ends a browser and never botd, the web server or your way in.
+# earlyoom ends a browser and never botd, your way in, or the websites and databases beside it.
 memory() {
   say "Room in memory"
   swap=/swapfile
@@ -104,7 +104,7 @@ memory() {
   fi
   grep -q "^$swap " /etc/fstab || echo "$swap none swap sw 0 0" >> /etc/fstab
   cat > /etc/default/earlyoom <<'CONF'
-EARLYOOM_ARGS="-r 0 -m 5 -s 50 --prefer (^|/)(chrome)$ --avoid (^|/)(botd|sshd|caddy|systemd)$"
+EARLYOOM_ARGS="-r 0 -m 5 -s 50 --prefer (^|/)(chrome)$ --avoid (^|/)(botd|sshd|caddy|nginx|apache2|httpd|php-fpm.*|node|mysqld|mariadbd|postgres|systemd)$"
 CONF
   systemctl enable -q earlyoom
   systemctl restart earlyoom

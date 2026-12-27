@@ -432,6 +432,9 @@ class _SecurityState extends State<_Security> {
     if (mounted) setState(() => busy = false);
   }
 
+  /// Authenticator shows its code as "123 456".
+  String _digits(TextEditingController c) => c.text.replaceAll(RegExp(r'\s'), '');
+
   Widget _qr(String data) {
     try {
       final uri = UriData.parse(data.startsWith('data:') ? data.substring(5) : data);
@@ -501,7 +504,7 @@ class _SecurityState extends State<_Security> {
           style: TextStyle(fontFamily: 'monospace', fontSize: 13, color: Z.text),
         ),
         gap(),
-        ZField(controller: code, label: 'New Authenticator code', keyboard: TextInputType.number, maxLength: 6, autofill: const [AutofillHints.oneTimeCode]),
+        ZField(controller: code, label: 'New Authenticator code', keyboard: TextInputType.number, maxLength: 8, autofill: const [AutofillHints.oneTimeCode]),
         gap(),
         Align(
           alignment: Alignment.centerLeft,
@@ -510,7 +513,7 @@ class _SecurityState extends State<_Security> {
             primary: true,
             busy: busy,
             onTap: () => _run(() async {
-              final data = asJson(await widget.store.api.call('POST', '/api/auth/confirm', {'code': code.text.trim()}));
+              final data = asJson(await widget.store.api.call('POST', '/api/auth/confirm', {'code': _digits(code)}));
               code.clear();
               setup = null;
               recovery = ((data['recoveryCodes'] as List?) ?? []).map((x) => '$x').toList();
@@ -519,24 +522,6 @@ class _SecurityState extends State<_Security> {
         ),
       ]);
     } else if (a != null) {
-      fields.addAll([
-        const GroupLabel('Google Authenticator'),
-        ZField(controller: pass, label: 'Current password', obscure: true, autofill: const [AutofillHints.password]),
-        if (enabled) ...[
-          gap(),
-          ZField(controller: current, label: 'Current Authenticator code', keyboard: TextInputType.number, maxLength: 6, autofill: const [AutofillHints.oneTimeCode]),
-        ],
-        gap(),
-        ZButton(
-          enabled ? 'Replace Authenticator' : 'Set up Authenticator',
-          busy: busy,
-          onTap: () => _run(() async {
-            setup = asJson(await widget.store.api.call('POST', '/api/auth/setup', {'password': pass.text, 'code': current.text.trim()}));
-            pass.clear();
-            current.clear();
-          }),
-        ),
-      ]);
       if (enabled) {
         fields.addAll([
           const GroupLabel('Account details'),
@@ -544,11 +529,11 @@ class _SecurityState extends State<_Security> {
           gap(),
           ZField(controller: email, label: 'Email (optional)', keyboard: TextInputType.emailAddress, autofill: const [AutofillHints.email]),
           gap(),
-          ZField(controller: newPass, label: 'New password (leave blank to keep it)', obscure: true, autofill: const [AutofillHints.newPassword]),
-          gap(),
           ZField(controller: currentPass, label: 'Current password', obscure: true, autofill: const [AutofillHints.password]),
           gap(),
-          ZField(controller: accountCode, label: 'Authenticator code', keyboard: TextInputType.number, maxLength: 6, autofill: const [AutofillHints.oneTimeCode]),
+          ZField(controller: newPass, label: 'New password (leave blank to keep it)', obscure: true, autofill: const [AutofillHints.newPassword]),
+          gap(),
+          ZField(controller: accountCode, label: 'Authenticator code', keyboard: TextInputType.number, maxLength: 8, autofill: const [AutofillHints.oneTimeCode]),
           gap(),
           Align(
             alignment: Alignment.centerLeft,
@@ -567,7 +552,7 @@ class _SecurityState extends State<_Security> {
                     'email': email.text,
                     'password': newPass.text,
                     'currentPassword': currentPass.text,
-                    'code': accountCode.text.trim(),
+                    'code': _digits(accountCode),
                   });
                   widget.onLoggedOut();
                 });
@@ -576,6 +561,24 @@ class _SecurityState extends State<_Security> {
           ),
         ]);
       }
+      fields.addAll([
+        const GroupLabel('Google Authenticator'),
+        ZField(controller: pass, label: 'Current password', obscure: true, autofill: const [AutofillHints.password]),
+        if (enabled) ...[
+          gap(),
+          ZField(controller: current, label: 'Current Authenticator code', keyboard: TextInputType.number, maxLength: 8, autofill: const [AutofillHints.oneTimeCode]),
+        ],
+        gap(),
+        ZButton(
+          enabled ? 'Replace Authenticator' : 'Set up Authenticator',
+          busy: busy,
+          onTap: () => _run(() async {
+            setup = asJson(await widget.store.api.call('POST', '/api/auth/setup', {'password': pass.text, 'code': _digits(current)}));
+            pass.clear();
+            current.clear();
+          }),
+        ),
+      ]);
     }
     fields.add(Note(result));
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: fields);
@@ -1878,9 +1881,9 @@ class _IntegrationsState extends State<_Integrations> {
 
   Widget _input(TextEditingController c, String label, {bool secret = false, String? hint}) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
-    child: TextField(
+    child: SecretField(
       controller: c,
-      obscureText: secret,
+      secret: secret,
       style: Z.t(13.5),
       decoration: InputDecoration(
         labelText: label,
@@ -2251,10 +2254,9 @@ class _SiteFormState extends State<_SiteForm> {
 
   Widget _field(String key, String label, String hint) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
-    child: TextField(
+    child: SecretField(
       controller: _c[key],
-      obscureText: key == 'token',
-      autocorrect: false,
+      secret: key == 'token',
       style: Z.t(13.5),
       decoration: InputDecoration(
         labelText: label,

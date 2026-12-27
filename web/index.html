@@ -258,17 +258,26 @@
       <div id="gpu-panel" hidden></div>
       <div id="security-panel" hidden>
         <p id="account-security-note" class="permission-note"></p>
+        <form id="account-form" class="account-form" hidden>
+          <h3>Account details</h3>
+          <label>Username<input id="account-username" autocomplete="username" maxlength="80" required></label>
+          <label>Email (optional)<input id="account-email" type="email" autocomplete="email" maxlength="254"></label>
+          <label>Current password<input id="account-current-password" type="password" autocomplete="current-password" maxlength="1024" required></label>
+          <label>New password (leave blank to keep it)<input id="account-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024"></label>
+          <label>Authenticator code<input id="account-code" inputmode="numeric" autocomplete="one-time-code" pattern="\s*([0-9]\s*){6}" maxlength="12" required></label>
+          <button class="nb-btn primary" type="submit">Save and log out</button>
+        </form>
         <form id="authenticator-form" class="account-form">
           <h3>Google Authenticator</h3>
           <label>Current password<input id="authenticator-password" type="password" autocomplete="current-password" maxlength="1024" required></label>
-          <label id="authenticator-current-label" hidden>Current Authenticator code<input id="authenticator-current" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+          <label id="authenticator-current-label" hidden>Current Authenticator code<input id="authenticator-current" inputmode="numeric" autocomplete="one-time-code" pattern="\s*([0-9]\s*){6}" maxlength="12"></label>
           <button class="nb-btn" type="submit" id="authenticator-start">Set up Authenticator</button>
         </form>
         <form id="authenticator-confirm" class="account-form" hidden>
           <p>Scan this QR code in Google Authenticator, or enter the setup key manually.</p>
           <img id="authenticator-qr" class="authenticator-qr" alt="Authenticator setup QR code">
           <code id="authenticator-secret" class="setup-key"></code>
-          <label>New Authenticator code<input id="authenticator-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+          <label>New Authenticator code<input id="authenticator-code" inputmode="numeric" autocomplete="one-time-code" pattern="\s*([0-9]\s*){6}" maxlength="12" required></label>
           <button class="nb-btn primary" type="submit">Verify and enable</button>
         </form>
         <div id="recovery-panel" hidden>
@@ -277,15 +286,6 @@
           <pre id="recovery-codes"></pre>
           <button class="nb-btn primary" type="button" id="security-continue">I've saved my codes</button>
         </div>
-        <form id="account-form" class="account-form" hidden>
-          <h3>Account details</h3>
-          <label>Username<input id="account-username" autocomplete="username" maxlength="80" required></label>
-          <label>Email (optional)<input id="account-email" type="email" autocomplete="email" maxlength="254"></label>
-          <label>New password (leave blank to keep it)<input id="account-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024"></label>
-          <label>Current password<input id="account-current-password" type="password" autocomplete="current-password" maxlength="1024" required></label>
-          <label>Authenticator code<input id="account-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
-          <button class="nb-btn primary" type="submit">Save and log out</button>
-        </form>
         <p id="security-result" role="status"></p>
       </div>
       <div id="provider-form" hidden>

@@ -3,7 +3,7 @@
 //! each finished phrase comes back as text, then cleaned into Roman Urdu or English with the
 //! same cleanup the recorded voice typing uses. The key never leaves the server.
 
-use crate::{AppState, ai, integrations, owner_auth, owner_request, voice_typing};
+use crate::{AppState, integrations, owner_auth, owner_request, voice_typing};
 use axum::{
     extract::{
         State,
@@ -399,11 +399,7 @@ async fn session(app: AppState, socket: WebSocket, key: Option<String>) {
     let _ = out.send(json!({"type": "ready", "model": model}));
     let (mut up_tx, mut up_rx) = upstream.split();
 
-    let target = {
-        let connections = ai::providers(&app.cfg.data_dir).unwrap_or_default();
-        let extra = ai::extra_models(&app.cfg.data_dir);
-        voice_typing::pick_cleanup_target(&connections, &extra).map(Arc::new)
-    };
+    let target = voice_typing::resolve_cleanup_target(&app.cfg.data_dir).map(Arc::new);
     let raw: Arc<Mutex<BTreeMap<u32, String>>> = Arc::default();
     let cleaned: Arc<Mutex<BTreeMap<u32, String>>> = Arc::default();
     let mut cleaners = Vec::new();

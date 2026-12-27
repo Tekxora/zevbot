@@ -237,6 +237,7 @@ pub(crate) enum BotProfile {
     Writer,
     Jobs,
     Websites,
+    Dev,
 }
 
 pub(crate) fn bot_profile(bot: &Bot) -> BotProfile {
@@ -254,16 +255,24 @@ pub(crate) fn bot_profile(bot: &Bot) -> BotProfile {
         BotProfile::Jobs
     } else if name.contains("seo") || name.contains("website") || name.contains("site") {
         BotProfile::Websites
+    } else if writes_code(&name) {
+        BotProfile::Dev
     } else {
         BotProfile::Generalist
     }
+}
+
+/// Whether a bot's name says that it writes software. "dev" counts as a word, not inside a name.
+fn writes_code(name: &str) -> bool {
+    ["coder", "coding", "developer", "engineer", "programmer", "backend", "frontend", "fullstack", "software"].iter().any(|w| name.contains(w))
+        || name.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "dev" | "devs" | "devops" | "webdev"))
 }
 
 pub(crate) fn bot_has_server_admin(bot: &Bot) -> bool {
     if server_socket().is_none() {
         return false;
     }
-    if bot.primary {
+    if bot.primary || bot_profile(bot) == BotProfile::Dev {
         return true;
     }
     let name = bot.name.to_ascii_lowercase();
@@ -319,6 +328,7 @@ pub(crate) fn missing_packs_for(profile: BotProfile) -> &'static [&'static str] 
         BotProfile::Writer => &["studio", "video", "social", "content", "dev"],
         BotProfile::Jobs => &["studio", "video", "social", "websites", "content", "dev"],
         BotProfile::Websites => &["studio", "video", "social", "content", "dev"],
+        BotProfile::Dev => &["studio", "video", "social", "websites", "content"],
     }
 }
 
@@ -348,6 +358,11 @@ fn pack_tools(pack: &str) -> Option<Vec<Value>> {
         "dev" => Some(vec![investigate_tool(), job_tool()]),
         _ => None,
     }
+}
+
+/// Whether the name is a real tool of some pack, loaded for this bot or not.
+pub(crate) fn in_a_pack(name: &str) -> bool {
+    VALID_TOOL_PACKS.iter().filter_map(|p| pack_tools(p)).flatten().any(|t| t["function"]["name"] == name)
 }
 
 fn enable_tools_schema(missing: &[&str]) -> Value {
@@ -465,16 +480,17 @@ pub(crate) fn tools_for(bot: &Bot) -> Vec<Value> {
         json!({"text":{"type":"string"},"kind":{"type":"string","enum":["status","milestone","blocker","answer"]}}),
         &["text"],
     ));
-    if matches!(profile, BotProfile::Generalist | BotProfile::Video) {
+    if matches!(profile, BotProfile::Generalist | BotProfile::Video | BotProfile::Dev) {
         list.push(investigate_tool());
     }
-    if matches!(profile, BotProfile::Generalist | BotProfile::Video | BotProfile::Social) {
+    let jobs = matches!(profile, BotProfile::Generalist | BotProfile::Video | BotProfile::Social | BotProfile::Dev);
+    if jobs {
         list.push(job_tool());
     }
     if crate::colab::ready() {
         // Its results are awaited with job status, so the two come together.
         list.push(crate::gpu::tool());
-        if !matches!(profile, BotProfile::Generalist | BotProfile::Video | BotProfile::Social) {
+        if !jobs {
             list.push(job_tool());
         }
     }
@@ -690,8 +706,8 @@ fn base_tools() -> Vec<Value> {
         ),
         function(
             "browser",
-            "Use the trusted browser with real mouse and keyboard input. snapshot returns the page as an accessibility tree (headings, text, buttons, links, text boxes, checkboxes, menus, iframes) with refs like e12. Every action that changes the page returns the new controls as page, so you rarely need another snapshot; refs stay valid while their element exists. click fails with the reason when the element is hidden, disabled or covered (close the covering banner or dialog first). type clears ref and enters text (append true keeps what is there); it also works in rich post editors. keyboard types text with real keystrokes into the focused element (click it first), for editors that need key events. select picks options (values, by value or visible label). check/uncheck, hover (opens hover menus), dblclick and drag (ref onto target) act like a person. wait pauses for ms, or until text appears on the page, or until the URL matches url (glob such as **/dashboard). back, forward, reload, tabs, switch_tab/tab (index), new_tab (optional url), close_tab (optional index). Give purpose with open, new_tab and switch_tab: your memory of what that tab is for. Tab reuse: open/new_tab automatically switch to an existing open tab on the same site (preserving Gmail/X/OTP/login state) instead of opening duplicates; pass navigate true to change that tab's URL, or force_new_tab true only when a second tab is genuinely needed. Named profiles: list_profiles shows all Chrome profiles (e.g. default, research); use_profile/switch_profile (profile) switches cleanly to the right one; create_profile/update_profile manage profile metadata. dialog_accept/dialog_dismiss answer a confirm or prompt box. Password fields are filled only by request_login for an existing account, or by vault_signup when the owner asked you to create a new account. screenshot shows you the page as an image and saves it under /outputs/screenshots. scroll moves the page by direction and pixels, or brings ref into view. press sends one key such as Enter, Escape or Control+a. upload puts a workspace file (path) or /outputs file (source) into a file input: use an actual file input ref, or omit ref for automatic detection including hidden inputs. If several exist use fileIndex from the returned choices. Do not click native file pickers. Check the preview and save confirmation before claiming success. download clicks ref and saves the file as /outputs/downloads/<name>. viewport (width, height) and color_scheme (light or dark) emulate devices and themes for testing. console (messages the page logged, with errors and warnings), errors (uncaught page errors) and network (recent requests with method and status code; optional filter, status such as 4xx or 5xx, type such as xhr,fetch) are read-only checks for finding what breaks on a site; query strings are removed from URLs. screenshot with full true captures the whole page. If a page shows Cloudflare, Turnstile, verify you are human, or a CAPTCHA, try a simple checkbox or press-and-hold yourself. If you cannot pass it, tell the owner the site and exact URL with handoff. When other work remains, use handoff with wait false, leave that page open, open the next site with new_tab, and continue. No arbitrary JavaScript, cookies or browser files are exposed.",
-            json!({"operation":{"type":"string","enum":["open","snapshot","screenshot","tabs","tab","switch_tab","new_tab","close_tab","list_profiles","use_profile","switch_profile","create_profile","update_profile","back","forward","reload","click","dblclick","type","keyboard","select","check","uncheck","hover","drag","wait","dialog_accept","dialog_dismiss","scroll","press","upload","download","viewport","color_scheme","console","errors","network"]},"url":{"type":"string"},"force_new_tab":{"type":"boolean","description":"With open/new_tab: explicitly open a second tab even if this site is already open."},"navigate":{"type":"boolean","description":"With open/new_tab: when reusing an existing tab for this site, also navigate it to url instead of preserving its current page state."},"profile":{"type":"string","description":"Profile id/slug or name for use_profile, switch_profile, create_profile, or update_profile."},"description":{"type":"string","description":"Profile description for create_profile/update_profile."},"brands":{"type":"array","items":{"type":"string"},"description":"Associated brand domains for create_profile/update_profile."},"accounts":{"type":"string","description":"Associated account notes for create_profile/update_profile."},"fileIndex":{"type":"integer","minimum":0,"maximum":49},"ref":{"type":"string"},"target":{"type":"string","description":"With drag: the ref to drop onto."},"index":{"type":"integer","minimum":0,"description":"With switch_tab/tab/close_tab: the tab's index from the tabs list; it stays the same while the tab is open."},"purpose":{"type":"string","description":"With open, new_tab, switch_tab: what this tab is for and where it stands, in a few words, e.g. 'X signup, needs the code from Gmail'. You are reminded of it later."},"text":{"type":"string"},"append":{"type":"boolean"},"values":{"type":"array","items":{"type":"string"}},"ms":{"type":"integer","minimum":100,"maximum":30000},"direction":{"type":"string","enum":["up","down","left","right"]},"pixels":{"type":"integer","minimum":1,"maximum":10000},"key":{"type":"string"},"path":{"type":"string"},"source":{"type":"string"},"name":{"type":"string"},"width":{"type":"integer","minimum":200,"maximum":4000},"height":{"type":"integer","minimum":200,"maximum":4000},"scheme":{"type":"string","enum":["light","dark"]},"full":{"type":"boolean","description":"With screenshot: the whole page, not just the visible part."},"clear":{"type":"boolean","description":"With console, errors or network: clear the log after reading it."},"filter":{"type":"string","description":"With network: URL substring."},"status":{"type":"string","description":"With network: e.g. 404, 4xx or 5xx."},"type":{"type":"string","description":"With network: resource types, e.g. xhr,fetch,document."}}),
+            "Trusted browser with real mouse and keyboard. snapshot gives the page as a tree with refs (e12); actions that change the page return its new controls, so rarely snapshot again. click says why it failed (close the covering banner first). type clears ref and enters text; keyboard sends keystrokes to the focused element. select takes values, drag ref to target, wait ms, text or url glob. open/new_tab reuse an open tab of the same site: navigate changes its URL, force_new_tab opens a second one; give purpose. switch_tab/close_tab take index. Profiles: list_profiles, use_profile. Passwords only by request_login, or vault_signup for a new account. screenshot saves to /outputs/screenshots. press takes Enter or Control+a. upload puts path (workspace) or source (/outputs) into a file input, hidden ones too: omit ref, or use fileIndex from the choices; never the native picker; check it saved. download clicks ref and saves /outputs/downloads/<name>. viewport and color_scheme emulate devices. console, errors, network are read-only. CAPTCHA: try a simple checkbox once, else handoff with the exact URL (wait false when other work remains, and go on in new_tab). No JavaScript or cookies.",
+            json!({"operation":{"type":"string","enum":["open","snapshot","screenshot","tabs","tab","switch_tab","new_tab","close_tab","list_profiles","use_profile","switch_profile","create_profile","update_profile","back","forward","reload","click","dblclick","type","keyboard","select","check","uncheck","hover","drag","wait","dialog_accept","dialog_dismiss","scroll","press","upload","download","viewport","color_scheme","console","errors","network"]},"url":{"type":"string"},"force_new_tab":{"type":"boolean"},"navigate":{"type":"boolean"},"profile":{"type":"string"},"description":{"type":"string"},"brands":{"type":"array","items":{"type":"string"}},"accounts":{"type":"string"},"fileIndex":{"type":"integer"},"ref":{"type":"string"},"target":{"type":"string"},"index":{"type":"integer"},"purpose":{"type":"string"},"text":{"type":"string"},"append":{"type":"boolean"},"values":{"type":"array","items":{"type":"string"}},"ms":{"type":"integer","maximum":30000},"direction":{"type":"string","enum":["up","down","left","right"]},"pixels":{"type":"integer"},"key":{"type":"string"},"path":{"type":"string"},"source":{"type":"string"},"name":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"scheme":{"type":"string","enum":["light","dark"]},"full":{"type":"boolean"},"clear":{"type":"boolean"},"filter":{"type":"string"},"status":{"type":"string","description":"404, 4xx"},"type":{"type":"string","description":"xhr,fetch"}}),
             &["operation"],
         ),
         function(
@@ -2123,16 +2139,23 @@ fn fast_model() -> Option<String> {
     std::env::var("ZEV_FAST_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| m.contains('/'))
 }
 
-/// The fast model for short side calls: `ZEV_FAST_MODEL`, else Haiku on the same Claude account
-/// when the bot works on Claude, so a status or chat reply never waits on the big model.
+/// Small Antigravity models for side calls, best first.
+const FAST_ANTIGRAVITY: [&str; 3] = ["gemini-4-carbon-low", "gemini-4-neon-low", "gemini-4-hydrogen-low"];
+
+/// The fast model for short side calls: `ZEV_FAST_MODEL`, else a small model on the account the
+/// bot works on (Haiku on Claude, a low Gemini on Antigravity), so a status or chat reply never
+/// waits on the big model or uses up its limit.
 fn fast_model_for(app: &AppState, bot: &Bot) -> Option<String> {
     fast_model().or_else(|| {
         let model = selected_model(app, bot)?;
         let kind = model.split_once('/')?.0;
-        (kind == "claude"
-            && model != "claude/haiku"
-            && crate::adapters::cli_model::cached_models(&app.cfg.data_dir, kind).iter().any(|m| m.id == "haiku"))
-        .then(|| "claude/haiku".to_string())
+        let small: &[&str] = match kind {
+            "claude" => &["haiku"],
+            crate::adapters::antigravity::ID => &FAST_ANTIGRAVITY,
+            _ => return None,
+        };
+        let offered = crate::adapters::cli_model::cached_models(&app.cfg.data_dir, kind);
+        small.iter().find(|id| offered.iter().any(|m| m.id == **id)).map(|id| format!("{kind}/{id}")).filter(|fast| *fast != model)
     })
 }
 
@@ -3811,7 +3834,7 @@ async fn helper_loop(app: &AppState, bot: &Bot, model: String, question: String,
 
 /// Added to the system prompt of a sub-agent. The id keeps its model session its own.
 fn worker_note(id: &str) -> String {
-    format!("SUB-AGENT {id}: The owner talks to the front of you in this chat; you are the same bot, working in the background on the one task given in the last message. You have all of your tools, sign-ins, memory and the chat above. Do that task completely and verify it; leave the owner's other requests alone, each has a sub-agent of its own. They were already told that you started, so skip the acknowledgement. If the task is to hand something to a teammate, use ask_bot and end with one short line; the reply comes back to you by itself. Your final reply goes straight to the owner as a chat message: write it to them, the result first, as the message rhythm says, and never mention sub-agents, briefs or ids. Other work of yours may run at the same time in the same computer and folders: do not stop servers or jobs you did not start, and do not delete or overwrite what you did not make.")
+    format!("SUB-AGENT {id}: The owner talks to the front of you in this chat; you are the same bot, working in the background on the one task given in the last message. You have all of your tools, sign-ins, memory and the chat above. Do that task completely and verify it; leave the owner's other requests alone, each has a sub-agent of its own. Put every call that does not wait for another's result (reads, searches, views, checks) in ONE response instead of one call per response: each response sends this whole context again. They were already told that you started, so skip the acknowledgement. If the task is to hand something to a teammate, use ask_bot and end with one short line; the reply comes back to you by itself. Your final reply goes straight to the owner as a chat message: write it to them, the result first, as the message rhythm says, and never mention sub-agents, briefs or ids. Other work of yours may run at the same time in the same computer and folders: do not stop servers or jobs you did not start, and do not delete or overwrite what you did not make.")
 }
 
 /// A sub-agent's first message: the owner's own words, then the piece of it that is its task.
@@ -3840,7 +3863,7 @@ const TALK_NOTE: &str = "YOU ARE TALKING TO THE OWNER NOW. In this conversation 
 - They ask you to have a teammate do something: a sub-agent of yours hands it over and brings the result back; they hear it from you.
 - Answer their newest message. What you already told them in this chat is told: never send an old answer again.
 - With start, steer or stop, your line to them comes first and the tool call after it, in the same reply: they read it at once. With task status, chat_history and the other tools write nothing beside the call. Keep a brief as short as the job allows; the sub-agent sees the chat too.
-- A later message of their may reach you beside a tool result, under [New message while you worked], with the owner code. It is their own message: answer it the same way.
+- A later message of theirs may reach you beside a tool result, under [New message while you worked], with the owner code. It is their own message: answer it the same way.
 Never say that something is done unless the chat or the live state shows it, never promise a time, and never mention sub-agents, ids, tools or this note unless they ask. Write like a person texting: one or two short sentences, in their language, never the same stock line twice. A plan or list they asked for may be longer, as a few short lines; no tables.";
 const TALK_ROUNDS: usize = 6;
 /// The only tools of the conversation itself.
@@ -4216,7 +4239,17 @@ async fn investigate(app: &AppState, bot: &Bot, v: &Value) -> Result<Value, Stri
     let mut set = tokio::task::JoinSet::new();
     for (k, question) in questions.into_iter().enumerate() {
         let (app, bot, model) = (app.clone(), bot.clone(), model.clone());
-        set.spawn(async move { (k, helper(app, bot, model, question).await) });
+        // Reading code needs no big model; that one steps in only when the small one cannot answer.
+        let fast = fast_model_for(&app, &bot).filter(|fast| *fast != model);
+        set.spawn(async move {
+            if let Some(fast) = fast {
+                let found = helper(app.clone(), bot.clone(), fast, question.clone()).await;
+                if found.get("error").is_none() {
+                    return (k, found);
+                }
+            }
+            (k, helper(app, bot, model, question).await)
+        });
     }
     let mut findings = vec![Value::Null; set.len()];
     while let Some(Ok((k, finding))) = set.join_next().await {
@@ -4890,7 +4923,7 @@ async fn tool(
                     {
                         return Err("Push denied. Nothing was pushed.".into());
                     }
-                    crate::repo::push(&bare, branch).await?;
+                    crate::repo::push(&app.cfg.data_dir, &bare, branch).await?;
                     Ok(json!({"pushed":branch,"repository":repository}))
                 }
                 _ => Err("Choose checkout or push".into()),
@@ -4937,7 +4970,7 @@ async fn tool(
             {
                 return Err("GitHub action denied".into());
             }
-            let key = std::env::var("GH_TOKEN").map_err(|_| "Direct GitHub is not connected")?;
+            let key = crate::integrations::github_token(&app.cfg.data_dir).ok_or("GitHub is not connected. The owner adds a token in Settings, APIs & Integrations.")?;
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
@@ -7098,6 +7131,95 @@ mod browser_debug_tests {
         std::fs::write(sessions.join("stale1").join("system.md"), "old").unwrap();
         assert_eq!(crate::adapters::claude_session::cleanup_orphans(&dir), 2);
         assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn no_tool_is_too_big_for_antigravity() {
+        // agy leaves out, without a word, a tool of more than about 4 KB.
+        let mut all = tools();
+        let packs: Vec<String> = VALID_TOOL_PACKS.iter().map(|s| (*s).to_string()).collect();
+        expand_tools_with_packs(&mut all, &packs);
+        all.push(crate::gpu::tool());
+        let big: Vec<(String, usize)> = all
+            .iter()
+            .map(|t| (t["function"]["name"].to_string(), t["function"].to_string().len()))
+            .filter(|(_, size)| *size > 3_900)
+            .collect();
+        assert!(big.is_empty(), "{big:?}");
+        let browser = all.iter().find(|t| t["function"]["name"] == "browser").unwrap();
+        assert_eq!(browser["function"]["parameters"]["properties"]["operation"]["enum"].as_array().unwrap().len(), 37);
+    }
+
+    #[test]
+    fn coding_bots_get_code_tools_and_every_other_pack_on_demand() {
+        let dir = std::env::temp_dir().join(format!("zev-dev-profile-{}", crate::short_id()));
+        let app = crate::ai::tests::app(&dir);
+        let bot = |name: &str| app.db.create_bot(name, "#111111", "orb", "pi", None, false);
+        for name in ["Coder", "Dev", "Backend Dev", "Software Engineer", "Full-stack Developer", "DevOps"] {
+            assert_eq!(bot_profile(&bot(name)), BotProfile::Dev, "{name}");
+        }
+        for name in ["Devon", "Game Builder", "Designer"] {
+            assert_eq!(bot_profile(&bot(name)), BotProfile::Generalist, "{name}");
+        }
+        let mut list = tools_for(&bot("Coder"));
+        let names = |l: &[Value]| -> std::collections::HashSet<String> { l.iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_string)).collect() };
+        let own = names(&list);
+        for name in ["shell", "edit", "repo", "github", "browser", "investigate", "job", "review", "enable_tools"] {
+            assert!(own.contains(name), "{name}");
+        }
+        assert!(!own.contains("video_assemble") && !own.contains("ads"));
+        assert_eq!(own.len(), list.len(), "no tool twice");
+        let missing: Vec<String> = missing_packs_for(BotProfile::Dev).iter().map(|p| (*p).to_string()).collect();
+        expand_tools_with_packs(&mut list, &missing);
+        let everything = names(&list);
+        for tool in names(&tools()) {
+            assert!(everything.contains(&tool), "{tool} cannot be reached");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_kind_of_bot_can_reach_every_tool() {
+        let full = tools();
+        for profile in [BotProfile::Video, BotProfile::Social, BotProfile::Writer, BotProfile::Jobs, BotProfile::Websites, BotProfile::Dev] {
+            let name = match profile {
+                BotProfile::Video => "Video Editor",
+                BotProfile::Social => "Social Manager",
+                BotProfile::Writer => "Writer",
+                BotProfile::Jobs => "Job Bot",
+                BotProfile::Websites => "SEO",
+                _ => "Coder",
+            };
+            let dir = std::env::temp_dir().join(format!("zev-reach-{}", crate::short_id()));
+            let app = crate::ai::tests::app(&dir);
+            let bot = app.db.create_bot(name, "#111111", "orb", "pi", None, false);
+            assert_eq!(bot_profile(&bot), profile);
+            let mut list = tools_for(&bot);
+            let packs: Vec<String> = missing_packs_for(profile).iter().map(|p| (*p).to_string()).collect();
+            expand_tools_with_packs(&mut list, &packs);
+            for tool in &full {
+                let wanted = &tool["function"]["name"];
+                assert!(list.iter().any(|t| t["function"]["name"] == *wanted), "{name} cannot reach {wanted}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn side_calls_use_a_small_model_of_the_same_account() {
+        let dir = std::env::temp_dir().join(format!("zev-fast-model-{}", crate::short_id()));
+        let app = crate::ai::tests::app(&dir);
+        let home = crate::ai::directory(&app.cfg.data_dir).join("antigravity");
+        std::fs::create_dir_all(&home).unwrap();
+        let offered = ["gemini-4-neon-high", "gemini-4-neon-low"].map(|id| crate::adapters::ModelOption { id: id.into(), label: id.into(), efforts: vec![], aliases: vec![] });
+        std::fs::write(home.join("models.json"), serde_json::to_vec(&offered).unwrap()).unwrap();
+        let big = app.db.create_bot("Big", "#111111", "orb", "pi", Some("antigravity/gemini-4-neon-high"), false);
+        assert_eq!(fast_model_for(&app, &big).as_deref(), Some("antigravity/gemini-4-neon-low"));
+        let small = app.db.create_bot("Small", "#111111", "orb", "pi", Some("antigravity/gemini-4-neon-low"), false);
+        assert_eq!(fast_model_for(&app, &small), None);
+        let other = app.db.create_bot("Other", "#111111", "orb", "pi", Some("test/ready"), false);
+        assert_eq!(fast_model_for(&app, &other), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

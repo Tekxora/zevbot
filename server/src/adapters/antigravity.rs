@@ -50,12 +50,12 @@ pub fn tool_name(name: &str) -> String {
     format!("mcp_{SERVER}_{name}")
 }
 
-/// `agy models` prints one model a line: its id, spaces, its name.
+/// `agy models` prints one model a line: its id, a tab (into a pipe) or spaces (on a terminal), its name.
 pub fn parse_models(text: &str) -> Vec<ModelOption> {
     let id_like = |s: &str| s.len() <= 100 && s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'));
     let mut seen = HashSet::new();
     text.lines()
-        .filter_map(|line| line.trim().split_once("  "))
+        .filter_map(|line| line.trim().split_once('\t').or_else(|| line.trim().split_once("  ")))
         .map(|(id, label)| (id.trim(), label.trim()))
         .filter(|(id, label)| id_like(id) && !label.is_empty() && label.len() <= 120 && seen.insert(id.to_string()))
         .map(|(id, label)| ModelOption { id: id.into(), label: label.into(), efforts: vec![], aliases: vec![] })
@@ -180,6 +180,9 @@ mod tests {
         let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["gemini-4-neon-high", "gemini-4-neon-low", "claude-sonnet-5-6-thinking"]);
         assert_eq!(super::super::cli_model::clean_model_label(&list[0].label, &list[0].id), "Gemini Neon (High)");
+        // Into a pipe, which is how ZevBot runs it, a tab stands between them.
+        let piped = parse_models("gemini-4-neon-high\tGemini Neon (High)\nclaude-sonnet-5-6-thinking\tClaude Sonnet 5.6\n");
+        assert_eq!(piped.iter().map(|m| (m.id.as_str(), m.label.as_str())).collect::<Vec<_>>(), [("gemini-4-neon-high", "Gemini Neon (High)"), ("claude-sonnet-5-6-thinking", "Claude Sonnet 5.6")]);
     }
 
     #[test]

@@ -163,6 +163,10 @@ impl Screens {
                 stream.args(["--file-transfers", "none", "--enable-clipboard", "true"]);
                 stream.env("VOXL_PASSWORD", &desk.token);
             })?;
+            // The web app opens the stream at once; before it listens the proxy answers 502.
+            if !listens(desk.info.port, Duration::from_secs(6)).await {
+                return Err(Error::other("voxl did not get ready"));
+            }
         }
         Ok(desk)
     }
@@ -198,6 +202,16 @@ impl Screens {
         }
         drop(desk);
     }
+}
+
+/// Whether something on this machine takes connections on the port within the time.
+async fn listens(port: u16, within: Duration) -> bool {
+    let up = async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(within, up).await.is_ok()
 }
 
 pub fn on_path(program: &str) -> bool {
@@ -315,6 +329,15 @@ pub fn bot_env_with_profile(info: &Info, bot_id: &str, profile: &Path) -> HashMa
 #[cfg(test)]
 mod browser_launch_tests {
     use super::*;
+    #[tokio::test]
+    async fn a_stream_is_ready_only_once_it_listens() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(listens(port, Duration::from_secs(1)).await);
+        drop(listener);
+        assert!(!listens(port, Duration::from_millis(250)).await);
+    }
+
     #[test]
     fn bot_browser_hides_automation() {
         let args = browser_args("--start-maximized");

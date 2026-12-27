@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../glass.dart';
 import '../theme.dart';
+import 'common.dart';
 
 Color get _bg => Z.bgMain;
 Color get _dialog => Z.surface;
@@ -74,7 +75,7 @@ class _LoginDialogState extends State<_LoginDialog> {
   final _id = TextEditingController();
   final _password = TextEditingController();
   final _code = TextEditingController();
-  bool _codeStep = false, _busy = false;
+  bool _codeStep = false, _busy = false, _hidden = true;
   String _error = '';
 
   Future<void> _login() async {
@@ -107,7 +108,7 @@ class _LoginDialogState extends State<_LoginDialog> {
       _error = '';
     });
     try {
-      await widget.api.verify(_code.text);
+      await widget.api.verify(_code.text.replaceAll(RegExp(r'\s'), ''));
       if (!mounted) return;
       Navigator.of(context).pop();
       widget.onSignedIn(setupRequired: false);
@@ -122,7 +123,7 @@ class _LoginDialogState extends State<_LoginDialog> {
   Widget _input(TextEditingController c, {bool obscure = false, TextInputType? keyboard, Iterable<String>? autofill, int? max, VoidCallback? submit, bool autofocus = false}) =>
       TextField(
         controller: c,
-        obscureText: obscure,
+        obscureText: obscure && _hidden,
         keyboardType: keyboard,
         autofillHints: autofill,
         maxLength: max,
@@ -132,6 +133,7 @@ class _LoginDialogState extends State<_LoginDialog> {
         style: Z.t(16, color: Z.text),
         decoration: InputDecoration(
           counterText: '',
+          suffixIcon: obscure ? EyeButton(hidden: _hidden, onTap: () => setState(() => _hidden = !_hidden)) : null,
           filled: true,
           fillColor: _bg,
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -197,7 +199,7 @@ class _LoginDialogState extends State<_LoginDialog> {
                 ] else ...[
                   _label('Authenticator code'),
                   const SizedBox(height: 12),
-                  _input(_code, keyboard: TextInputType.visiblePassword, autofill: const [AutofillHints.oneTimeCode], max: 32, submit: _verify, autofocus: true),
+                  _input(_code, keyboard: TextInputType.visiblePassword, autofill: const [AutofillHints.oneTimeCode], max: 40, submit: _verify, autofocus: true),
                   const SizedBox(height: 12),
                   Text('Enter your six-digit code or an unused recovery code.', style: Z.t(13, color: Z.textDim, height: 1.5)),
                   _submit('Verify', _verify),

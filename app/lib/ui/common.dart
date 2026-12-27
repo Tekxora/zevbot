@@ -5,6 +5,51 @@ import 'package:material_ui/material_ui.dart';
 import '../glass.dart';
 import '../theme.dart';
 
+/// The eye at the end of a password field: shows or hides what was typed.
+class EyeButton extends StatelessWidget {
+  const EyeButton({super.key, required this.hidden, required this.onTap});
+  final bool hidden;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    return IconButton(
+      onPressed: onTap,
+      tooltip: hidden ? 'Show password' : 'Hide password',
+      icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 20, color: Z.textDim),
+    );
+  }
+}
+
+/// A plain secret field with an eye, for the places that style their own decoration.
+class SecretField extends StatefulWidget {
+  const SecretField({super.key, required this.controller, required this.decoration, this.style, this.secret = true});
+  final TextEditingController? controller;
+  final InputDecoration decoration;
+  final TextStyle? style;
+  final bool secret;
+
+  @override
+  State<SecretField> createState() => _SecretFieldState();
+}
+
+class _SecretFieldState extends State<SecretField> {
+  bool _hidden = true;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: widget.controller,
+    obscureText: widget.secret && _hidden,
+    autocorrect: !widget.secret,
+    enableSuggestions: !widget.secret,
+    style: widget.style,
+    decoration: widget.secret
+        ? widget.decoration.copyWith(suffixIcon: EyeButton(hidden: _hidden, onTap: () => setState(() => _hidden = !_hidden)))
+        : widget.decoration,
+  );
+}
+
 /// `.account-form input` etc.: a card field with a soft blue focus ring.
 class ZField extends StatefulWidget {
   const ZField({
@@ -45,6 +90,7 @@ class ZField extends StatefulWidget {
 
 class _ZFieldState extends State<ZField> {
   final _focus = FocusNode();
+  bool _hidden = true;
 
   @override
   void initState() {
@@ -74,7 +120,7 @@ class _ZFieldState extends State<ZField> {
       child: TextField(
         controller: widget.controller,
         focusNode: _focus,
-        obscureText: widget.obscure,
+        obscureText: widget.obscure && _hidden,
         keyboardType: widget.keyboard,
         autofillHints: widget.autofill,
         maxLength: widget.maxLength,
@@ -90,6 +136,8 @@ class _ZFieldState extends State<ZField> {
           hintText: widget.hint,
           hintStyle: Z.t(16, color: Z.textFaint),
           contentPadding: widget.padding,
+          suffixIcon: widget.obscure ? EyeButton(hidden: _hidden, onTap: () => setState(() => _hidden = !_hidden)) : null,
+          suffixIconConstraints: const BoxConstraints(minWidth: 44, minHeight: 40),
         ),
       ),
     );

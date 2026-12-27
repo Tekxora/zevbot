@@ -491,88 +491,83 @@ pub fn tools() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "video_assemble",
-            "description": "Assemble a broadcast-grade video from a structured JSON storyboard manifest in one call. Validates all clips (refusing recordings with 404/page errors and blocking accidental duplicate clip overlaps), crops 1920x1080 UI recordings 1:1 without vertical stretch (chrome_1to1), supports focal-point zoom/pan (set focus: 'right' or focusX/focusY for a panel at the right side, so it never get clipped off-screen), mixes VO + per-track loudness-normalized music with automatic sidechain VO ducking & smooth crossfades + library SFX mastered to -14 LUFS, and automatically runs video_inspect on the finished master.",
+            "description": "Assemble a finished video from a storyboard in one call. Refuses recordings that show page errors and accidental repeats of a clip, crops 1920x1080 screen recordings 1:1 (chrome_1to1), zooms and pans to a focal point, mixes voice-over, music (loudness-normalized, faded, ducked under the voice) and sound effects to -14 LUFS, and runs video_inspect on the result. All paths are relative to /outputs.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "output": { "type": "string", "description": "Relative /outputs path for the finished MP4 (e.g. work/final-v1.mp4)." },
+                    "output": { "type": "string", "description": "e.g. work/final-v1.mp4" },
                     "segments": {
                         "type": "array",
                         "minItems": 1,
-                        "description": "Ordered visual segments aligned to VO cues from voice_timings.",
+                        "description": "In order, timed to voice_timings.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "name": { "type": "string" },
-                                "source": { "type": "string", "description": "Relative /outputs path (e.g. recordings/pricing-xxx.mp4 or work/scene1.mp4)." },
-                                "kind": { "type": "string", "enum": ["ui", "full", "image"], "description": "ui = 1:1 browser-chrome crop; full = full-frame render; image = still image." },
-                                "srcStartSec": { "type": "number", "description": "Start offset in source clip (seconds, default 0)." },
-                                "durationSec": { "type": "number", "description": "Duration of this segment in final video (seconds)." },
+                                "source": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["ui", "full", "image"], "description": "ui: screen recording" },
+                                "srcStartSec": { "type": "number" },
+                                "durationSec": { "type": "number" },
                                 "cropMode": { "type": "string", "enum": ["chrome_1to1", "full", "fit"] },
-                                "cropTopPx": { "type": "integer", "description": "Browser chrome pixels to crop from top in chrome_1to1 mode (default 87)." },
-                                "padColor": { "type": "string", "description": "Hex pad color (default 0x0A0C0B)." },
-                                "motion": { "type": "string", "enum": ["none", "push_in", "push_out", "pan_down", "pan_up", "pan_right", "pan_left"], "description": "Native smooth ffmpeg focal zoom/pan motion (default none). Use this instead of custom Python ffmpeg pipe scripts." },
-                                "pushInPct": { "type": "number", "description": "Zoom/pan delta amount over the segment (0.0..0.60, default 0.05). Combine with startZoom for punch-in framing." },
-                                "startZoom": { "type": "number", "description": "Optional initial zoom level (1.0..2.5, default 1.0). Use e.g. startZoom: 1.45, pushInPct: 0.15, focus: 'right' for readable close-ups of a panel at the right side." },
-                                "focus": { "type": "string", "enum": ["center", "left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"], "description": "Focal anchor for zoom/pan (default 'center'). MUST set 'right' (or focusX: 0.85..1.0) for a panel at the right side." },
-                                "focusX": { "type": "number", "description": "Explicit horizontal focal anchor 0.0 (left edge) .. 1.0 (right edge). Overrides focus preset X." },
-                                "focusY": { "type": "number", "description": "Explicit vertical focal anchor 0.0 (top edge) .. 1.0 (bottom edge). Overrides focus preset Y." }
+                                "cropTopPx": { "type": "integer", "description": "Default 87" },
+                                "padColor": { "type": "string" },
+                                "motion": { "type": "string", "enum": ["none", "push_in", "push_out", "pan_down", "pan_up", "pan_right", "pan_left"] },
+                                "pushInPct": { "type": "number", "description": "0..0.6, default 0.05" },
+                                "startZoom": { "type": "number", "description": "1..2.5; close-up 1.45" },
+                                "focus": { "type": "string", "enum": ["center", "left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"], "description": "Set right for a panel at the right" },
+                                "focusX": { "type": "number", "description": "0..1, over focus" },
+                                "focusY": { "type": "number" }
                             },
                             "required": ["source", "durationSec"],
                             "additionalProperties": false
                         }
                     },
-                    "voAudio": { "type": "string", "description": "Optional relative /outputs path to voiceover audio WAV/MP3." },
-                    "timingId": { "type": "string", "description": "Optional voice_timings id (passed to auto video_inspect for VO-subtitled beat contact sheet & sync verification)." },
+                    "voAudio": { "type": "string" },
+                    "timingId": { "type": "string", "description": "From voice_timings" },
                     "music": {
                         "type": "array",
-                        "description": "Optional scene-based background music tracks (existing library only). Each track is automatically loudness-normalized, smoothly faded, and sidechain-ducked under VO.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "source": { "type": "string" },
-                                "volumeDb": { "type": "number", "description": "Music bed level in dB (default -26.0 under VO so speech stays front-and-center; explicit values are honored if the user wants louder/quieter music)." },
+                                "volumeDb": { "type": "number", "description": "Default -26" },
                                 "startSec": { "type": "number" },
                                 "endSec": { "type": "number" },
-                                "fadeInSec": { "type": "number", "description": "Smooth fade-in duration in seconds (default 0.6)." },
-                                "fadeOutSec": { "type": "number", "description": "Smooth fade-out duration in seconds (default 0.8)." },
+                                "fadeInSec": { "type": "number" },
+                                "fadeOutSec": { "type": "number" },
                                 "hardStops": {
                                     "type": "array",
                                     "items": {
                                         "type": "object",
                                         "properties": { "startSec": { "type": "number" }, "endSec": { "type": "number" } },
-                                        "required": ["startSec", "endSec"],
-                                        "additionalProperties": false
+                                        "required": ["startSec", "endSec"]
                                     }
                                 }
                             },
-                            "required": ["source"],
-                            "additionalProperties": false
+                            "required": ["source"]
                         }
                     },
                     "sfx": {
                         "type": "array",
-                        "description": "Optional timestamped sound effects from local audio-library/ or ElevenLabs library.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "source": { "type": "string" },
                                 "atSec": { "type": "number" },
-                                "volumeDb": { "type": "number", "description": "SFX level in dB (default -18.0 so SFX never overpower VO; explicit values honored in -40..+6 dB)." }
+                                "volumeDb": { "type": "number", "description": "Default -18" }
                             },
-                            "required": ["source", "atSec"],
-                            "additionalProperties": false
+                            "required": ["source", "atSec"]
                         }
                     },
-                    "fps": { "type": "integer", "description": "Output frame rate (default 60)." },
-                    "width": { "type": "integer", "description": "Output width (default 1920)." },
-                    "height": { "type": "integer", "description": "Output height (default 1080)." },
-                    "targetLufs": { "type": "number", "description": "Target loudness in LUFS (default -14.0)." },
-                    "allowSilent": { "type": "boolean", "description": "Allow silent output without VO/music." },
-                    "allowErrorClips": { "type": "boolean", "description": "Override recorded-error refusal (default false)." },
-                    "ducking": { "type": "boolean", "description": "Automatically sidechain-duck music under VO (default true). Set false if the user's brief wants un-ducked music." },
-                    "allowDuplicateClips": { "type": "boolean", "description": "Override duplicate_source_overlap guard (default false). Set true if the user's brief intentionally repeats a clip." },
-                    "maxRecordingAgeHours": { "type": "number", "description": "Optional freshness guard: refuse recordings in /outputs/recordings/ older than this many hours." }
+                    "fps": { "type": "integer", "description": "Default 60" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "targetLufs": { "type": "number" },
+                    "allowSilent": { "type": "boolean" },
+                    "allowErrorClips": { "type": "boolean" },
+                    "ducking": { "type": "boolean", "description": "Default true" },
+                    "allowDuplicateClips": { "type": "boolean", "description": "When the brief repeats a clip" },
+                    "maxRecordingAgeHours": { "type": "number" }
                 },
                 "required": ["output", "segments"],
                 "additionalProperties": false

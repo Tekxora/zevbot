@@ -270,6 +270,38 @@ pub fn pick_cleanup_target(
     })
 }
 
+const GEMINI_OPENAI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+const GEMINI_CLEANUP_MODEL: &str = "gemini-3.5-flash-lite";
+
+/// The model that cleans dictation: a connected API model, else Gemini with the key from
+/// Settings, so that a Gemini key alone is enough for Roman Urdu.
+pub fn resolve_cleanup_target(data: &Path) -> Option<CleanupTarget> {
+    let connections = ai::providers(data).unwrap_or_default();
+    pick_cleanup_target(&connections, &ai::extra_models(data))
+        .or_else(|| integrations::gemini_api_key(data).map(|key| gemini_cleanup_target(&key)))
+}
+
+fn gemini_cleanup_target(key: &str) -> CleanupTarget {
+    CleanupTarget {
+        connection: Connection {
+            id: "gemini".into(),
+            name: "Gemini".into(),
+            kind: "openai".into(),
+            base_url: GEMINI_OPENAI_BASE.into(),
+            key: key.trim().into(),
+            models: vec![GEMINI_CLEANUP_MODEL.into()],
+        },
+        api_model: GEMINI_CLEANUP_MODEL.into(),
+        route_id: format!("gemini/{GEMINI_CLEANUP_MODEL}"),
+    }
+}
+
+/// The effort to ask for first. DeepSeek thinks long unless told otherwise; Gemini's small model
+/// needs no such setting, and leaving it out saves a refused request.
+fn cleanup_effort(target: &CleanupTarget) -> Option<&'static str> {
+    (!target.connection.base_url.contains("generativelanguage.googleapis.com")).then_some("low")
+}
+
 async fn transcribe_elevenlabs(key: &str, filename: &str, bytes: &[u8]) -> Result<String, String> {
     let fields = vec![
         ("model_id", "scribe_v2".to_string()),
@@ -799,11 +831,12 @@ async fn send_cleanup_request(
 
 pub(crate) async fn cleanup_transcript(target: &CleanupTarget, raw_text: &str) -> Result<String, String> {
     let max_tok = cleanup_max_tokens(raw_text);
+    let effort = cleanup_effort(target);
     // DeepSeek V4 defaults to high reasoning effort unless told otherwise, which adds seconds
     // of hidden thinking on short prompts. Ask for low first and fall back if rejected.
-    let first = match send_cleanup_request(target, raw_text, Some("low"), VOICE_TYPING_SYSTEM_PROMPT, max_tok).await {
+    let first = match send_cleanup_request(target, raw_text, effort, VOICE_TYPING_SYSTEM_PROMPT, max_tok).await {
         Ok(reply) => reply,
-        Err((400 | 422 | 0, _)) => send_cleanup_request(target, raw_text, None, VOICE_TYPING_SYSTEM_PROMPT, max_tok)
+        Err((400 | 422 | 0, _)) if effort.is_some() => send_cleanup_request(target, raw_text, None, VOICE_TYPING_SYSTEM_PROMPT, max_tok)
             .await
             .map_err(|(_, msg)| msg)?,
         Err((_, msg)) => return Err(msg),
@@ -818,7 +851,7 @@ pub(crate) async fn cleanup_transcript(target: &CleanupTarget, raw_text: &str) -
             count_meaningful_words(raw_text),
             count_meaningful_words(&first.text)
         );
-        let retry = match send_cleanup_request(target, raw_text, Some("low"), &strict_prompt, retry_tok).await {
+        let retry = match send_cleanup_request(target, raw_text, effort, &strict_prompt, retry_tok).await {
             Ok(r) => Some(r.text),
             Err(_) => send_cleanup_request(target, raw_text, None, &strict_prompt, retry_tok)
                 .await
@@ -904,9 +937,7 @@ pub async fn handle_clean(
         return Err(bad("Transcript is too long"));
     }
 
-    let connections = ai::providers(&app.cfg.data_dir).unwrap_or_default();
-    let extra = ai::extra_models(&app.cfg.data_dir);
-    let target = pick_cleanup_target(&connections, &extra);
+    let target = resolve_cleanup_target(&app.cfg.data_dir);
 
     let (final_text, used_model) = match target {
         Some(t) => (clean_text(&t, trimmed_raw).await, t.route_id),
@@ -995,9 +1026,7 @@ pub async fn handle(State(app): State<AppState>, headers: HeaderMap, body: Bytes
         })));
     }
 
-    let connections = ai::providers(&app.cfg.data_dir).unwrap_or_default();
-    let extra = ai::extra_models(&app.cfg.data_dir);
-    let target = pick_cleanup_target(&connections, &extra);
+    let target = resolve_cleanup_target(&app.cfg.data_dir);
 
     let cleanup_started = Instant::now();
     let (final_text, used_model) = match target {
@@ -1052,6 +1081,17 @@ mod tests {
         assert_eq!(name, "clip.webm");
         assert_eq!(part_ct, "audio/webm");
         assert_eq!(data, b"AUDIOBYTES12345");
+    }
+
+    #[test]
+    fn a_gemini_key_alone_cleans_dictation() {
+        let dir = std::env::temp_dir().join(format!("zev-gemini-clean-{}", crate::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        integrations::save_stored(&dir, &integrations::StoredIntegrations { gemini_api_key: "test-key".into(), ..Default::default() }).unwrap();
+        let target = resolve_cleanup_target(&dir).expect("Gemini cleans");
+        assert_eq!((target.connection.base_url.as_str(), target.api_model.as_str()), (GEMINI_OPENAI_BASE, GEMINI_CLEANUP_MODEL));
+        assert_eq!(cleanup_effort(&target), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

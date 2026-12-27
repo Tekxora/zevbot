@@ -1671,7 +1671,9 @@ const timeOf = (ms) => { const d = _vd(ms); return d ? d.toLocaleTimeString([], 
     toast("Syncing Search Console & GA4…");
     try {
       const result = await api("POST", "/api/websites/sync", {});
-      toast(result.errors?.length ? result.errors.join(" · ") : `Synced Search Console: ${result.synced} · GA4: ${result.analytics}`);
+      toast(result.coalesced ? "Already synced just now."
+        : result.errors?.length ? result.errors.join(" · ")
+          : `Synced Search Console: ${result.synced ?? 0} · GA4: ${result.analytics ?? 0}`);
       load();
     } catch (e) { toast(e.message); }
   };

@@ -867,7 +867,8 @@ async fn drive(
             }
             call = inner.calls.recv() => {
                 let Some(call) = call else { return Err(interrupted("ZevBot's tools closed")) };
-                let known = tools.iter().any(|t| t["function"]["name"] == call.name.as_str());
+                // A tool of a pack that is not loaded is still a tool: the bot may use it at once.
+                let known = tools.iter().any(|t| t["function"]["name"] == call.name.as_str()) || (!tools.is_empty() && crate::broker::in_a_pack(&call.name));
                 if !known || !call.arguments.is_object() {
                     inner.given += 1;
                     let _ = call.reply.send(json!({"content":[{"type":"text","text":"Unknown tool or invalid arguments."}],"isError":true}));

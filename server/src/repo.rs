@@ -48,8 +48,8 @@ fn git(dir: &Path) -> Command {
 }
 
 /// Adds the GitHub token as an HTTP header through the environment, never in arguments or files.
-fn authorized(mut c: Command) -> Result<Command, String> {
-    let token = std::env::var("GH_TOKEN").map_err(|_| "Direct GitHub is not connected")?;
+fn authorized(data: &Path, mut c: Command) -> Result<Command, String> {
+    let token = crate::integrations::github_token(data).ok_or("GitHub is not connected. The owner adds a token in Settings, APIs & Integrations.")?;
     let basic = STANDARD.encode(format!("x-access-token:{token}"));
     c.env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
@@ -79,7 +79,7 @@ async fn mirror(app: &AppState, bot: &str, repository: &str) -> Result<PathBuf, 
         .await
         .map_err(|_| "Cannot prepare repository folder")?;
     if !bare.exists() {
-        let mut c = authorized(git(&root))?;
+        let mut c = authorized(&app.cfg.data_dir, git(&root))?;
         c.args([
             "clone",
             "--bare",
@@ -89,7 +89,7 @@ async fn mirror(app: &AppState, bot: &str, repository: &str) -> Result<PathBuf, 
         .arg(&bare);
         run(c, 600).await?;
     }
-    let mut c = authorized(git(&bare))?;
+    let mut c = authorized(&app.cfg.data_dir, git(&bare))?;
     c.args([
         "fetch",
         "--quiet",
@@ -273,8 +273,8 @@ pub async fn prepare_push(
     Ok((bare, summary.chars().take(30_000).collect()))
 }
 
-pub async fn push(bare: &Path, branch: &str) -> Result<String, String> {
-    let mut c = authorized(git(bare))?;
+pub async fn push(data: &Path, bare: &Path, branch: &str) -> Result<String, String> {
+    let mut c = authorized(data, git(bare))?;
     c.args(["push", "--quiet", "origin"])
         .arg(format!("refs/zev/{branch}:refs/heads/{branch}"));
     run(c, 300).await

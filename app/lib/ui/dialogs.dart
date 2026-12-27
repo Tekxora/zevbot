@@ -1299,7 +1299,7 @@ class _YouTubeDetailState extends State<_YouTubeDetail> {
         ),
       TextField(controller: _clientId, decoration: const InputDecoration(labelText: 'Google OAuth Client ID')),
       const SizedBox(height: 8),
-      TextField(controller: _clientSecret, obscureText: true, decoration: InputDecoration(labelText: 'Client Secret', hintText: configured ? 'Saved; leave empty to keep' : null)),
+      SecretField(controller: _clientSecret, decoration: InputDecoration(labelText: 'Client Secret', hintText: configured ? 'Saved; leave empty to keep' : null)),
       const SizedBox(height: 12),
       Wrap(
         spacing: 8,
@@ -1572,7 +1572,7 @@ class _GoogleSitesDetailState extends State<_GoogleSitesDetail> {
         Note('Redirect URI: ${st!['redirectUri']}', color: Z.textDim, margin: EdgeInsets.only(bottom: 10)),
       TextField(controller: _clientId, decoration: const InputDecoration(labelText: 'Client ID')),
       const SizedBox(height: 8),
-      TextField(controller: _clientSecret, obscureText: true, decoration: const InputDecoration(labelText: 'Client secret')),
+      SecretField(controller: _clientSecret, decoration: const InputDecoration(labelText: 'Client secret')),
       const SizedBox(height: 12),
       Wrap(spacing: 8, runSpacing: 8, children: [
         _FilterButton(
@@ -1714,7 +1714,7 @@ class _LinkedInDetailState extends State<_LinkedInDetail> {
         ),
       TextField(controller: _clientId, decoration: const InputDecoration(labelText: 'LinkedIn Client ID')),
       const SizedBox(height: 8),
-      TextField(controller: _clientSecret, obscureText: true, decoration: InputDecoration(labelText: 'Client Secret', hintText: configured ? 'Saved; leave empty to keep' : null)),
+      SecretField(controller: _clientSecret, decoration: InputDecoration(labelText: 'Client Secret', hintText: configured ? 'Saved; leave empty to keep' : null)),
       const SizedBox(height: 8),
       TextField(controller: _orgId, decoration: const InputDecoration(labelText: 'Organization ID (optional)')),
       const SizedBox(height: 12),
@@ -1867,7 +1867,7 @@ class _TikTokDetailState extends State<_TikTokDetail> {
         ),
       TextField(controller: _clientKey, decoration: const InputDecoration(labelText: 'TikTok Client Key')),
       const SizedBox(height: 8),
-      TextField(controller: _clientSecret, obscureText: true, decoration: InputDecoration(labelText: 'Client Secret', hintText: configured ? 'Saved; leave empty to keep' : null)),
+      SecretField(controller: _clientSecret, decoration: InputDecoration(labelText: 'Client Secret', hintText: configured ? 'Saved; leave empty to keep' : null)),
       const SizedBox(height: 12),
       Wrap(spacing: 8, runSpacing: 8, children: [
         _FilterButton(
