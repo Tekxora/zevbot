@@ -780,6 +780,9 @@ impl TurnUsageTracker {
             }
             "result" => {
                 let (inp, read, out) = extract_result_usage(v);
+                // The turn is over; Antigravity numbers its next steps from the start again.
+                self.input_ids.clear();
+                self.output_ids.clear();
                 let (seen_in, seen_out) = (std::mem::take(&mut self.seen_input), std::mem::take(&mut self.seen_output));
                 let (fill_in, fill_read) = if seen_in { (0, 0) } else { (inp, read) };
                 let fill_out = if seen_out { 0 } else { out };
@@ -1494,5 +1497,8 @@ for line in sys.stdin:
         t.begin_round();
         t.record_event(&result, &mut count);
         assert_eq!(total.get(), (4000, 20));
+        t.begin_round();
+        t.record_event(&message("m1"), &mut count);
+        assert_eq!(total.get(), (5000, 25), "an id used again in a later turn is a new message");
     }
 }
