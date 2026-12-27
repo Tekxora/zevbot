@@ -7,7 +7,7 @@ a stale repository bundle, and a "kitna hua" reply that pasted the model's narra
 
 ## Decision
 - The context budget is ~70 % of the model's window (known by name or `ZEV_CONTEXT_TOKENS`),
-  capped by `ZEV_HISTORY_CAP_CHARS` (700k chars) for latency. The owner's task and code maps are
+  capped by `ZEV_HISTORY_CAP_CHARS` (see ADR 0062). The owner's task and code maps are
   never shortened.
 - The summarizer gets the owner's task, the plan, the run facts and the working copy's diff; output
   with tool markup or without a goal is rejected (one retry, then a digest). Summary calls are model

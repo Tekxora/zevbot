@@ -10,6 +10,8 @@ use serde_json::Value;
 pub const LONE_ROUNDS: usize = 2;
 pub const NUDGE: &str = "Your last two responses each made a single action. In this response, put every independent read, edit, search and check you can already decide together (about three actions): reads run side by side, edits and checks run in order, and all of it costs one round.";
 
+pub const BROWSER_NUDGE: &str = "Your last browser steps took one response each. Add then (snapshot or screenshot) to an open, click, scroll or wait instead of looking at the page in a separate call, and send steps you are already sure of together in one response.";
+
 /// Calls that only keep the run's own notes.
 pub fn bookkeeping(name: &str) -> bool {
     matches!(name, "plan" | "update")
@@ -20,8 +22,10 @@ pub fn bookkeeping(name: &str) -> bool {
 pub fn serial(name: &str, args: &Value) -> bool {
     let command = args["command"].as_str().unwrap_or("");
     match name {
-        "server_shell" | "github" | "review" | "investigate" | "ask_bot" | "browser" | "preview"
+        "server_shell" | "github" | "review" | "investigate" | "ask_bot" | "preview"
         | "request_login" | "login_continue" | "vault_signup" | "handoff" | "database" | "content" | "repo" => true,
+        // A step that acts on the page decides the next one; only looking at it does not need a round.
+        "browser" => !matches!(args["operation"].as_str(), Some("snapshot" | "screenshot" | "scroll" | "wait")),
         "job" => args["operation"] == "status" && args["wait"].as_u64().unwrap_or(0) > 0,
         "shell" => ["git commit", "git push", "git cherry-pick", "git bundle", "git merge", "git rebase", "gh pr", "git switch", "git checkout -b"]
             .iter()
@@ -56,7 +60,7 @@ impl Batching {
         if self.lone >= self.need {
             self.lone = 0;
             self.need = (self.need * 2).min(8);
-            return Some(NUDGE);
+            return Some(if actions[0].0 == "browser" { BROWSER_NUDGE } else { NUDGE });
         }
         None
     }
@@ -106,6 +110,16 @@ mod tests {
             }
         }
         (rounds.len(), serial_rounds, nudges)
+    }
+
+    #[test]
+    fn looking_at_a_page_in_rounds_of_its_own_is_reminded() {
+        let mut b = Batching::default();
+        let (scroll, shot, click) = (json!({"operation":"scroll"}), json!({"operation":"screenshot"}), json!({"operation":"click"}));
+        assert_eq!(b.after_round([("browser", &scroll)]), None);
+        assert_eq!(b.after_round([("browser", &shot)]), Some(BROWSER_NUDGE));
+        assert_eq!(b.after_round([("browser", &click)]), None);
+        assert_eq!(b.after_round([("browser", &click)]), None, "acting step by step is fine");
     }
 
     #[test]

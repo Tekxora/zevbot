@@ -132,6 +132,7 @@ struct Inner {
     /// Fingerprints of the history messages Claude has seen.
     sent: Vec<u64>,
     stderr: Arc<StdMutex<String>>,
+    usage: TurnUsageTracker,
 }
 
 struct Session {
@@ -403,6 +404,7 @@ async fn start(
             pending: HashMap::new(),
             sent: vec![],
             stderr: errors,
+            usage: TurnUsageTracker::default(),
         })),
         used: StdMutex::new(Instant::now()),
         dead: AtomicBool::new(false),
@@ -697,11 +699,21 @@ struct TurnUsageTracker {
     turn_output: u64,
     cached: u64,
     current_msg_id: Option<String>,
+    /// Messages already counted. One message with several calls comes back over several rounds.
     input_ids: HashSet<String>,
     output_ids: HashSet<String>,
+    /// Whether this turn's input and output were counted from its messages: the turn's result
+    /// repeats their sum.
+    seen_input: bool,
+    seen_output: bool,
 }
 
 impl TurnUsageTracker {
+    /// A new round of the same session: its own sums, the same memory of what was counted.
+    fn begin_round(&mut self) {
+        (self.turn_input, self.turn_output, self.cached) = (0, 0, 0);
+    }
+
     fn record_usage(&mut self, msg_id: Option<&str>, u: &Value, emit: &mut impl FnMut(AgentEvent)) {
         let (inp, read, out) = extract_usage(u);
         self.apply(msg_id, inp, read, out, emit);
@@ -711,6 +723,7 @@ impl TurnUsageTracker {
         let mut emit_in = 0u64;
         let mut emit_out = 0u64;
         if inp > 0 {
+            self.seen_input = true;
             let already = msg_id.is_some_and(|id| self.input_ids.contains(id));
             if !already {
                 if let Some(id) = msg_id {
@@ -722,6 +735,7 @@ impl TurnUsageTracker {
             }
         }
         if out > 0 {
+            self.seen_output = true;
             let already = msg_id.is_some_and(|id| self.output_ids.contains(id));
             if !already {
                 if let Some(id) = msg_id {
@@ -766,9 +780,9 @@ impl TurnUsageTracker {
             }
             "result" => {
                 let (inp, read, out) = extract_result_usage(v);
-                let fill_in = if self.turn_input == 0 { inp } else { 0 };
-                let fill_read = if self.turn_input == 0 { read } else { 0 };
-                let fill_out = if self.turn_output == 0 { out } else { 0 };
+                let (seen_in, seen_out) = (std::mem::take(&mut self.seen_input), std::mem::take(&mut self.seen_output));
+                let (fill_in, fill_read) = if seen_in { (0, 0) } else { (inp, read) };
+                let fill_out = if seen_out { 0 } else { out };
                 if fill_in > 0 || fill_out > 0 {
                     self.turn_input += fill_in;
                     self.cached += fill_read;
@@ -791,7 +805,7 @@ async fn drive(
     let mut text = String::new();
     let mut batch: Vec<Value> = vec![];
     let mut window: Option<tokio::time::Instant> = None;
-    let mut usage = TurnUsageTracker::default();
+    inner.usage.begin_round();
     // Claude is still writing the message these calls belong to, and how many `task` calls it has.
     let (mut open, mut tasks) = (false, 0usize);
     let task_name = format!("mcp__{SERVER}__task");
@@ -808,7 +822,7 @@ async fn drive(
                 if let Some(e) = inspect(&v) {
                     return Err(e);
                 }
-                usage.record_event(&v, emit);
+                inner.usage.record_event(&v, emit);
                 inner.taken += results_in(&v);
                 match v["type"].as_str().unwrap_or("") {
                     "system" if v["subtype"] == "init" => {
@@ -860,7 +874,7 @@ async fn drive(
                         if text.trim().is_empty() && batch.is_empty() {
                             return Err(format!("{}: {who} ended its turn without a reply", super::EMPTY_REPLY).into());
                         }
-                        return Ok(proposal(&text, batch, usage.cached));
+                        return Ok(proposal(&text, batch, inner.usage.cached));
                     }
                     _ => {}
                 }
@@ -887,7 +901,7 @@ async fn drive(
                         continue;
                     }
                     let more = starts && tasks > batch.len();
-                    let mut reply = proposal(&text, batch, usage.cached);
+                    let mut reply = proposal(&text, batch, inner.usage.cached);
                     if more {
                         reply["_zev_more"] = json!(true);
                     }
@@ -1454,5 +1468,31 @@ for line in sys.stdin:
             }
         }), &mut collect3);
         assert_eq!((inp3, t3.cached, out3), (4070, 4000, 120));
+    }
+
+    #[test]
+    fn one_message_served_over_several_rounds_is_counted_once() {
+        let total = std::cell::Cell::new((0u64, 0u64));
+        let mut count = |e: AgentEvent| {
+            if let AgentEvent::Tokens { input, output } = e {
+                total.set((total.get().0 + input, total.get().1 + output));
+            }
+        };
+        let message = |id: &str| json!({"type":"assistant","message":{"id":id,"usage":{"input_tokens":10,"cache_read_input_tokens":990,"output_tokens":5}}});
+        let result = json!({"type":"result","usage":{"input_tokens":20,"cache_read_input_tokens":1980,"output_tokens":10}});
+        let mut t = TurnUsageTracker::default();
+        for _ in 0..12 {
+            t.begin_round();
+            t.record_event(&message("m1"), &mut count);
+        }
+        t.begin_round();
+        t.record_event(&message("m2"), &mut count);
+        t.begin_round();
+        t.record_event(&result, &mut count);
+        assert_eq!(total.get(), (2000, 10), "twelve calls of one message, then a second message");
+        // A turn without usage on its messages is still counted from its result.
+        t.begin_round();
+        t.record_event(&result, &mut count);
+        assert_eq!(total.get(), (4000, 20));
     }
 }

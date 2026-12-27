@@ -306,18 +306,29 @@ pub fn trim_stale(history: &mut [Value], from: usize) -> usize {
     reclaimed
 }
 
-/// The request to send: reasoning kept on every assistant step after the latest user message
-/// (the steps of the current turn) and removed before it. The same steps are rendered the same
-/// way every round, so the provider's prefix cache keeps growing with the turn; models that
-/// think with tools (DeepSeek) expect their reasoning back on those steps.
-pub fn reasoning_since_last_user(history: &[Value]) -> Vec<Value> {
-    let last_user = history.iter().rposition(|m| m["role"] == "user");
+/// Old reasoning leaves the request in batches of at least this size: every removal rewrites the
+/// prompt from there on, and the provider then bills that part in full again.
+const REASONING_BATCH_CHARS: usize = 30_000;
+
+/// The request to send. Reasoning stays on the recent assistant steps, since models that think
+/// with tools (DeepSeek) expect it back, and is removed before a user message once a whole batch
+/// has gathered there. A user message in the middle of a run (every screenshot is one) changes
+/// nothing by itself. The cut depends only on the messages before it, so it stays where it is as
+/// the run grows and the provider's prefix cache keeps growing with it.
+pub fn reasoning_in_batches(history: &[Value]) -> Vec<Value> {
+    let (mut cut, mut gathered) = (0, 0);
+    for (i, m) in history.iter().enumerate() {
+        if m["role"] == "user" && gathered >= REASONING_BATCH_CHARS {
+            (cut, gathered) = (i, 0);
+        }
+        gathered += m["reasoning_content"].as_str().map_or(0, str::len);
+    }
     history
         .iter()
         .enumerate()
         .map(|(i, m)| {
             let mut m = m.clone();
-            if last_user.is_some_and(|u| i < u)
+            if i < cut
                 && let Some(o) = m.as_object_mut()
             {
                 o.remove("reasoning_content");
@@ -440,7 +451,7 @@ mod tests {
     /// Characters a prefix cache cannot serve over a run: per request, what follows the longest
     /// prefix it shares with the request before it.
     fn uncached(shorten: fn(&mut [Value]) -> usize) -> (usize, usize) {
-        uncached_with(shorten, reasoning_since_last_user)
+        uncached_with(shorten, reasoning_in_batches)
     }
 
     /// The previous request shape: reasoning only on the latest step.
@@ -519,7 +530,7 @@ mod tests {
             if trim {
                 trim_stale(&mut history, 2);
             }
-            let request: String = reasoning_since_last_user(&history).iter().map(|m| m.to_string()).collect();
+            let request: String = reasoning_in_batches(&history).iter().map(|m| m.to_string()).collect();
             let shared = request.bytes().zip(previous.bytes()).take_while(|(a, b)| a == b).count();
             cold += request.len() - shared;
             sent += request.len();
@@ -556,22 +567,22 @@ mod tests {
         history.push(json!({"role":"user","content":"[Summary of earlier work in this run] ..."}));
         history.extend(step(2, "b"));
         history.extend(step(3, "c"));
-        let sent = reasoning_since_last_user(&history);
-        assert!(sent[1].get("reasoning_content").is_none(), "before the latest user message");
+        let sent = reasoning_in_batches(&history);
+        assert_eq!(sent[1]["reasoning_content"], "think 1", "a little old reasoning stays: removing it would cost more");
         assert_eq!(sent[4]["reasoning_content"], "think 2");
         assert_eq!(sent[6]["reasoning_content"], "think 3");
         assert_eq!(history[1]["reasoning_content"], "think 1", "the stored history is untouched");
         // The next round renders every earlier message identically: the cached prefix grows.
         let before: Vec<String> = sent.iter().map(Value::to_string).collect();
         history.extend(step(4, "d"));
-        let after: Vec<String> = reasoning_since_last_user(&history).iter().map(Value::to_string).collect();
+        let after: Vec<String> = reasoning_in_batches(&history).iter().map(Value::to_string).collect();
         assert_eq!(&after[..before.len()], &before[..]);
     }
 
     #[test]
     fn ab_the_stable_reasoning_request_leaves_far_less_uncached() {
         let (old_cold, _) = uncached_with(shorten_old_tool_output, latest_reasoning_only);
-        let (new_cold, new_sent) = uncached_with(shorten_old_tool_output, reasoning_since_last_user);
+        let (new_cold, new_sent) = uncached_with(shorten_old_tool_output, reasoning_in_batches);
         println!("A/B reasoning, 60 steps: uncached chars {old_cold} (latest only) -> {new_cold} (current turn), sent {new_sent}");
         assert!(new_cold < old_cold, "{old_cold} -> {new_cold}");
     }
@@ -660,5 +671,23 @@ mod tests {
         let (small, small_note) = recent_chat_window(msgs[..5].to_vec(), 8);
         assert_eq!(small.len(), 5);
         assert!(small_note.is_none());
+    }
+
+    #[test]
+    fn a_screenshot_in_the_middle_of_a_run_keeps_the_prompt_prefix() {
+        let render = |h: &[Value]| reasoning_in_batches(h).iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        let mut history = vec![json!({"role":"system","content":"s"}), json!({"role":"user","content":"task"})];
+        let (mut before, mut rewrites) = (render(&history), 0);
+        for i in 0..210 {
+            history.push(json!({"role":"assistant","content":"","reasoning_content":"r".repeat(600),"tool_calls":[{"id":format!("c{i}")}]}));
+            history.push(json!({"role":"tool","tool_call_id":format!("c{i}"),"content":"ok"}));
+            history.push(json!({"role":"user","content":"Images from the tool results above."}));
+            let now = render(&history);
+            rewrites += usize::from(!now.starts_with(&before));
+            before = now;
+        }
+        assert!((1..=4).contains(&rewrites), "{rewrites} rewrites in 210 screenshots");
+        assert!(before.concat().len() < 200 * 600, "old reasoning still leaves");
+        assert!(reasoning_in_batches(&history).iter().rev().take(3).any(|m| m.get("reasoning_content").is_some()));
     }
 }

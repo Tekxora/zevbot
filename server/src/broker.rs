@@ -42,8 +42,9 @@ fn parse_max_rounds(raw: Option<&str>) -> Option<usize> {
 /// Size of the model context, in characters, before earlier steps are folded into a summary.
 /// `ZEV_HISTORY_MAX_CHARS` set: that. Otherwise about 70 % of the model's context window
 /// (`ZEV_CONTEXT_TOKENS`, or known from the model name) at ~3.5 characters a token, capped by
-/// `ZEV_HISTORY_CAP_CHARS` (default 700000, ~200k tokens) because first-token latency grows
-/// with the prompt. A summary then comes rarely, instead of every minute or two.
+/// `ZEV_HISTORY_CAP_CHARS`. The whole context is sent again on every round, so the default cap is
+/// about 120k tokens: past that a long run pays more for carrying old steps than for a summary.
+/// A Claude session keeps its own cache and starts over after a summary, so it may hold more.
 fn history_budget(model: &str) -> usize {
     budget_from(
         std::env::var("ZEV_HISTORY_MAX_CHARS").ok().as_deref(),
@@ -58,7 +59,8 @@ fn budget_from(fixed: Option<&str>, tokens: Option<&str>, cap: Option<&str>, mod
         return n;
     }
     let window = number(tokens).filter(|n| *n >= 8_000).unwrap_or_else(|| context_window(model));
-    let cap = number(cap).filter(|n| *n >= 50_000).unwrap_or(700_000);
+    let default = if model.starts_with("claude/") { 700_000 } else { 400_000 };
+    let cap = number(cap).filter(|n| *n >= 50_000).unwrap_or(default);
     (window * 7 / 10 * 35 / 10).clamp(60_000, cap)
 }
 /// The context window, in tokens, of models whose name is known; 128k otherwise.
@@ -706,8 +708,8 @@ fn base_tools() -> Vec<Value> {
         ),
         function(
             "browser",
-            "Trusted browser with real mouse and keyboard. snapshot gives the page as a tree with refs (e12); actions that change the page return its new controls, so rarely snapshot again. click says why it failed (close the covering banner first). type clears ref and enters text; keyboard sends keystrokes to the focused element. select takes values, drag ref to target, wait ms, text or url glob. open/new_tab reuse an open tab of the same site: navigate changes its URL, force_new_tab opens a second one; give purpose. switch_tab/close_tab take index. Profiles: list_profiles, use_profile. Passwords only by request_login, or vault_signup for a new account. screenshot saves to /outputs/screenshots. press takes Enter or Control+a. upload puts path (workspace) or source (/outputs) into a file input, hidden ones too: omit ref, or use fileIndex from the choices; never the native picker; check it saved. download clicks ref and saves /outputs/downloads/<name>. viewport and color_scheme emulate devices. console, errors, network are read-only. CAPTCHA: try a simple checkbox once, else handoff with the exact URL (wait false when other work remains, and go on in new_tab). No JavaScript or cookies.",
-            json!({"operation":{"type":"string","enum":["open","snapshot","screenshot","tabs","tab","switch_tab","new_tab","close_tab","list_profiles","use_profile","switch_profile","create_profile","update_profile","back","forward","reload","click","dblclick","type","keyboard","select","check","uncheck","hover","drag","wait","dialog_accept","dialog_dismiss","scroll","press","upload","download","viewport","color_scheme","console","errors","network"]},"url":{"type":"string"},"force_new_tab":{"type":"boolean"},"navigate":{"type":"boolean"},"profile":{"type":"string"},"description":{"type":"string"},"brands":{"type":"array","items":{"type":"string"}},"accounts":{"type":"string"},"fileIndex":{"type":"integer"},"ref":{"type":"string"},"target":{"type":"string"},"index":{"type":"integer"},"purpose":{"type":"string"},"text":{"type":"string"},"append":{"type":"boolean"},"values":{"type":"array","items":{"type":"string"}},"ms":{"type":"integer","maximum":30000},"direction":{"type":"string","enum":["up","down","left","right"]},"pixels":{"type":"integer"},"key":{"type":"string"},"path":{"type":"string"},"source":{"type":"string"},"name":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"scheme":{"type":"string","enum":["light","dark"]},"full":{"type":"boolean"},"clear":{"type":"boolean"},"filter":{"type":"string"},"status":{"type":"string","description":"404, 4xx"},"type":{"type":"string","description":"xhr,fetch"}}),
+            "Trusted browser with real mouse and keyboard. snapshot gives the page as a tree with refs (e12); actions that change the page return its new controls, so rarely snapshot again. To look after open, click, scroll, wait or any step, add then (snapshot or screenshot) to that same call, and send steps you are sure of together in one response. click says why it failed (close the covering banner first). type clears ref and enters text; keyboard sends keystrokes to the focused element. select takes values, drag ref to target, wait ms, text or url glob. open/new_tab reuse an open tab of the same site: navigate changes its URL, force_new_tab opens a second one; give purpose. switch_tab/close_tab take index. Profiles: list_profiles, use_profile. Passwords only by request_login, or vault_signup for a new account. screenshot saves to /outputs/screenshots. press takes Enter or Control+a. upload puts path (workspace) or source (/outputs) into a file input, hidden ones too: omit ref, or use fileIndex from the choices; never the native picker; check it saved. download clicks ref and saves /outputs/downloads/<name>. viewport and color_scheme emulate devices. console, errors, network are read-only. CAPTCHA: try a simple checkbox once, else handoff with the exact URL (wait false when other work remains, and go on in new_tab). No JavaScript or cookies.",
+            json!({"then":{"type":"string","enum":["snapshot","screenshot"]},"operation":{"type":"string","enum":["open","snapshot","screenshot","tabs","tab","switch_tab","new_tab","close_tab","list_profiles","use_profile","switch_profile","create_profile","update_profile","back","forward","reload","click","dblclick","type","keyboard","select","check","uncheck","hover","drag","wait","dialog_accept","dialog_dismiss","scroll","press","upload","download","viewport","color_scheme","console","errors","network"]},"url":{"type":"string"},"force_new_tab":{"type":"boolean"},"navigate":{"type":"boolean"},"profile":{"type":"string"},"description":{"type":"string"},"brands":{"type":"array","items":{"type":"string"}},"accounts":{"type":"string"},"fileIndex":{"type":"integer"},"ref":{"type":"string"},"target":{"type":"string"},"index":{"type":"integer"},"purpose":{"type":"string"},"text":{"type":"string"},"append":{"type":"boolean"},"values":{"type":"array","items":{"type":"string"}},"ms":{"type":"integer","maximum":30000},"direction":{"type":"string","enum":["up","down","left","right"]},"pixels":{"type":"integer"},"key":{"type":"string"},"path":{"type":"string"},"source":{"type":"string"},"name":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"scheme":{"type":"string","enum":["light","dark"]},"full":{"type":"boolean"},"clear":{"type":"boolean"},"filter":{"type":"string"},"status":{"type":"string","description":"404, 4xx"},"type":{"type":"string","description":"xhr,fetch"}}),
             &["operation"],
         ),
         function(
@@ -1254,7 +1256,7 @@ async fn step_down_cap(
     }
 }
 
-/// the steps of the current turn only (see `context::reasoning_since_last_user`); an endpoint
+/// the steps of the current turn only (see `context::reasoning_in_batches`); an endpoint
 /// that refuses that request gets no reasoning from then on. Tool-call markup in the text is
 /// repaired into tool calls by the route. Work-round text is not painted into the chat while
 /// the model is still writing: the live line shows the current step, and the saved message
@@ -1326,7 +1328,7 @@ async fn ask(
     let effort = effective_effort(bot, &sampling).map(str::to_string);
     sampling.max_tokens = clamp_cap(sampling.max_tokens, route.active());
     let sampling = &mut sampling;
-    let request = if *strip_reasoning { context::without_reasoning(history) } else { context::reasoning_since_last_user(history) };
+    let request = if *strip_reasoning { context::without_reasoning(history) } else { context::reasoning_in_batches(history) };
     let mut result = route
         .complete_retrying(app, &request, tools, effort.as_deref(), sampling, &mut relay)
         .await;
@@ -1793,7 +1795,7 @@ pub async fn run(
                     }
                     parsed.push((name, args, format!("{}:{arguments}", call["function"]["name"].as_str().unwrap_or(""))));
                 }
-                let batch_nudge = batching.after_round(parsed.iter().map(|(n, a, _)| (n.as_str(), a))).is_some();
+                let batch_nudge = batching.after_round(parsed.iter().map(|(n, a, _)| (n.as_str(), a)));
                 let investigating = plan
                     .as_ref()
                     .and_then(|m| m.question.as_ref())
@@ -2060,9 +2062,9 @@ pub async fn run(
                     plan_moved = Instant::now();
                     changes_since_move = 0;
                 }
-                if batch_nudge {
-                    trace(&app, &bot.id, "nudge", "{}", crate::rounds::NUDGE, None);
-                    context::note(&mut history, crate::rounds::NUDGE);
+                if let Some(nudge) = batch_nudge {
+                    trace(&app, &bot.id, "nudge", "{}", nudge, None);
+                    context::note(&mut history, nudge);
                 }
                 if let Some(note) = ui.nudge(Instant::now()) {
                     trace(&app, &bot.id, "nudge", "{}", note, None);
@@ -3504,6 +3506,14 @@ async fn close_file_window(app: &AppState, bot: &str) -> bool {
         None => false,
     }
 }
+/// Splits a browser call with `then` into the action and the look at the page after it.
+fn browser_then(mut v: Value) -> Result<(Value, Value), String> {
+    let then = v.as_object_mut().and_then(|o| o.remove("then")).unwrap_or_default();
+    match then.as_str() {
+        Some(look @ ("snapshot" | "screenshot")) => Ok((v, json!({"operation": look}))),
+        _ => Err("then takes snapshot or screenshot".into()),
+    }
+}
 async fn after_browser_action(app: &AppState, bot: &str, operation: &str, result: String) -> Value {
     if !changes_page(operation) {
         return json!({"result": result});
@@ -4613,6 +4623,19 @@ async fn tool(
             };
             images.append(&mut shown);
             Ok(json!({"image": note, "count": count}))
+        }
+        "browser" if v.get("then").is_some() => {
+            let (first, look) = browser_then(v)?;
+            let mut out = Box::pin(tool(app, bot, "browser", first, images)).await?;
+            // The action is done: a look that fails is told, not an error of the action.
+            let seen = Box::pin(tool(app, bot, "browser", look.clone(), images)).await.unwrap_or_else(|e| json!({"error":e}));
+            if look["operation"] == "snapshot" && let Some(page) = seen.get("page") {
+                // The whole page takes the place of its controls.
+                out["page"] = page.clone();
+            } else if let Some(o) = out.as_object_mut() {
+                o.insert(look["operation"].as_str().unwrap_or("then").into(), seen);
+            }
+            Ok(out)
         }
         "browser" => {
             let operation = field(&v, "operation")?;
@@ -5808,9 +5831,17 @@ mod tests {
         assert_eq!(history[2]["content"], task.as_str());
     }
     #[test]
+    fn a_browser_step_can_look_at_the_page_in_the_same_call() {
+        let (step, look) = browser_then(json!({"operation":"scroll","direction":"down","then":"screenshot"})).unwrap();
+        assert_eq!(step, json!({"operation":"scroll","direction":"down"}));
+        assert_eq!(look, json!({"operation":"screenshot"}));
+        assert!(browser_then(json!({"operation":"click","then":"click"})).is_err());
+    }
+    #[test]
     fn the_budget_follows_the_model_window() {
-        // DeepSeek V4 has a 1M-token window: 70 % of it is capped for latency.
-        assert_eq!(budget_from(None, None, None, "zev-custom/deepseek-ai/deepseek-v4.1-flash-1017"), 700_000);
+        // DeepSeek V4 has a 1M-token window: what is sent every round is capped.
+        assert_eq!(budget_from(None, None, None, "zev-custom/deepseek-ai/deepseek-v4.1-flash-1017"), 400_000);
+        assert_eq!(budget_from(None, None, None, "claude/opus"), 490_000);
         assert_eq!(budget_from(None, None, Some("3000000"), "zev-custom/deepseek-ai/deepseek-v4.1-flash-1017"), 1_048_576 * 7 / 10 * 35 / 10);
         // An unknown 128k model: about 313k characters, double the old 160k.
         assert_eq!(budget_from(None, None, None, "x/unknown"), 128_000 * 7 / 10 * 35 / 10);
@@ -6364,7 +6395,8 @@ mod tests {
     }
 
     /// Run 303 lost 27 of its 31 minutes to folds every ~85 s and to refused re-reads. Replayed
-    /// through today's budget and read guard, it folds at most twice and is hardly refused.
+    /// through today's budget and read guard, it folds at most three times (stale output is trimmed before
+    /// that, which this replay leaves out) and is hardly refused.
     #[test]
     fn replay_of_run_303_folds_rarely_and_reads_are_not_refused() {
         let model = "zev-custom/deepseek-ai/deepseek-v4.1-flash-1017";
@@ -6421,7 +6453,7 @@ mod tests {
         }
         println!("replay 303: folds {old_folds} -> {folds}, refused reads {old_refused} -> {new_refused} ({warnings} soft warnings), steers {steers}");
         assert_eq!((old_folds, old_refused), (22, 19), "the recorded run");
-        assert!(folds <= 2, "{folds}");
+        assert!(folds <= 3, "{folds}");
         assert!(new_refused <= 3, "{new_refused}");
         assert!(steers <= 4, "{steers}");
     }
