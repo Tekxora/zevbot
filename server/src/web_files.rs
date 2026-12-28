@@ -27,10 +27,10 @@ macro_rules! files {
 type File = (&'static str, &'static str, &'static [u8]);
 
 /// The app itself. A page keeps these until the build changes.
-const APP: [File; 7] = files! {
+const APP: [File; 8] = files! {
     "index.html": HTML, "styles.css": CSS,
     "boot.js": SCRIPT, "app.js": SCRIPT, "workspace.js": SCRIPT, "avatars.js": SCRIPT,
-    "about.js": SCRIPT,
+    "about.js": SCRIPT, "live-call.js": SCRIPT,
 };
 /// What a browser asks for by itself, for installing the app and for notifications.
 const AROUND: [File; 5] = files! {

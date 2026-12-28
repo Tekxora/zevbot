@@ -767,7 +767,7 @@ function renderAgents() {
   const cap = $("agents-cap");
   if (!cap) return;
   $("agents-toggle").classList.toggle("on", !!list.length);
-  $("agents-toggle").title = list.length ? `${list.length} working beside this chat` : "Sub-agents";
+  $("agents-toggle").dataset.tip = list.length ? `${list.length} working beside this chat` : "Sub-agents";
   $("agents-count").textContent = list.length ? String(list.length) : "";
   const pop = $("agents-pop");
   if (pop.hidden) return;
@@ -858,7 +858,7 @@ function renderChat(keepScroll) {
   const key = JSON.stringify([b.id, b.name, b.color, b.shape, !!b.working]);
   if (key !== pillKey) {
     pillKey = key;
-    $("bot-pill").innerHTML = `${botAvatar(b, 30)}<span>${esc(b.name)}</span>`;
+    $("bot-pill").innerHTML = `${botAvatar(b, 30)}<span class="bot-pill-name">${esc(b.name)}</span><button type="button" class="bot-pill-call" id="bot-call-btn" data-tip="Call" aria-label="Call ${esc(b.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.362 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.338 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>`;
     $("input").placeholder = `Message ${b.name}`;
   }
   // Plain chat, like iMessage: the agent's internal plan is never shown as a card.
@@ -3756,6 +3756,8 @@ function renderDetails() {
       <div class="d-item"><span class="d-text">Engine</span><div id="bot-engine-picker"></div></div>
       <div class="d-item"><span class="d-text">Model</span><div id="bot-model-picker"></div></div>${b.working && b.activeModel ? `<p class="permission-note">Currently using ${esc(aiModelName(b.activeModel))}</p>` : ""}
     </div>
+    <div class="d-section"><span>Voice &amp; Calling</span></div>
+    <div class="d-card d-card-open d-voice-card" id="bot-voice-settings"></div>
     <div class="d-section"><span>Character Style</span></div>
     <div class="d-card">
       <div class="d-appearance">
@@ -3802,7 +3804,10 @@ function renderDetails() {
   if (el._key === key) return;
   el._key = key;
   el.innerHTML = html;
-  if (details.tab === "settings") renderModelBar();
+  if (details.tab === "settings") {
+    renderModelBar();
+    if (window.ZevLiveCall) window.ZevLiveCall.renderVoiceSettings($("bot-voice-settings"), b);
+  }
 }
 
 async function patchBot(changes) {
@@ -3812,7 +3817,21 @@ async function patchBot(changes) {
   renderDetails();
 }
 
-$("bot-pill").onclick = () => void (details.open ? closeDetails() : openDetails());
+$("bot-pill").onclick = (e) => {
+  if (e.target && e.target.closest && e.target.closest(".bot-pill-call")) {
+    e.stopPropagation();
+    const b = bot(activeId);
+    if (b && window.ZevLiveCall) window.ZevLiveCall.start(b);
+    return;
+  }
+  void (details.open ? closeDetails() : openDetails());
+};
+$("bot-pill").onkeydown = (e) => {
+  if (e.target === $("bot-pill") && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    void (details.open ? closeDetails() : openDetails());
+  }
+};
 $("details").addEventListener("click", async (e) => {
   const t = e.target.closest("button");
   if (!t) return;
@@ -4332,35 +4351,52 @@ $("details")?.addEventListener("click", async (e) => {
     btn.className = "zev-cselect-btn";
     btn.setAttribute("aria-haspopup", "listbox");
     btn.setAttribute("aria-expanded", "false");
+    if (sel.getAttribute("aria-label")) btn.setAttribute("aria-label", sel.getAttribute("aria-label"));
 
     const menu = document.createElement("div");
     menu.className = "zev-cselect-menu";
     menu.setAttribute("role", "listbox");
     menu.hidden = true;
 
+    let focusIdx = -1;
+
     function syncLabel() {
       const opt = sel.options[sel.selectedIndex] || sel.options[0];
+      btn.disabled = !!sel.disabled;
+      wrap.classList.toggle("disabled", !!sel.disabled);
       btn.innerHTML = `<span class="zev-cselect-label">${esc(opt ? opt.textContent : "")}</span><svg class="picker-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5"/></svg>`;
     }
 
     function renderMenu() {
       menu.innerHTML = [...sel.options].map((o, idx) =>
-        `<button type="button" class="zev-cselect-opt" role="option" data-idx="${idx}" aria-selected="${idx === sel.selectedIndex}"><span>${esc(o.textContent)}</span>${idx === sel.selectedIndex ? '<svg class="zev-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ""}</button>`
+        `<button type="button" class="zev-cselect-opt" role="option" data-idx="${idx}" aria-selected="${idx === sel.selectedIndex}" ${o.disabled ? "disabled" : ""}><span>${esc(o.textContent)}</span>${idx === sel.selectedIndex ? '<svg class="zev-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : ""}</button>`
       ).join("");
+    }
+
+    function highlight(idx) {
+      const opts = [...menu.querySelectorAll(".zev-cselect-opt:not(:disabled)")];
+      if (!opts.length) return;
+      focusIdx = ((idx % opts.length) + opts.length) % opts.length;
+      opts.forEach((o, i) => o.classList.toggle("focused", i === focusIdx));
+      opts[focusIdx].scrollIntoView({ block: "nearest" });
     }
 
     function close() {
       menu.hidden = true;
       wrap.classList.remove("open", "drop-up");
       btn.setAttribute("aria-expanded", "false");
+      focusIdx = -1;
     }
 
     function open() {
+      if (sel.disabled) return;
       document.querySelectorAll(".zev-cselect.open").forEach((el) => {
         if (el !== wrap) {
           el.classList.remove("open", "drop-up");
           const m = el.querySelector(".zev-cselect-menu");
           if (m) m.hidden = true;
+          const b = el.querySelector(".zev-cselect-btn");
+          if (b) b.setAttribute("aria-expanded", "false");
         }
       });
       renderMenu();
@@ -4368,22 +4404,49 @@ $("details")?.addEventListener("click", async (e) => {
       wrap.classList.add("open");
       btn.setAttribute("aria-expanded", "true");
       const rect = btn.getBoundingClientRect();
-      if (window.innerHeight - rect.bottom < 240 && rect.top > 200) {
+      if (window.innerHeight - rect.bottom < 250 && rect.top > 200) {
         wrap.classList.add("drop-up");
       }
+      const selIdx = Math.max(0, sel.selectedIndex);
+      highlight(selIdx);
+    }
+
+    function choose(idx) {
+      if (idx < 0 || idx >= sel.options.length || sel.options[idx].disabled) return;
+      sel.selectedIndex = idx;
+      syncLabel();
+      close();
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      btn.focus();
     }
 
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       if (menu.hidden) open(); else close();
     });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (menu.hidden) open();
+        else highlight(focusIdx + (e.key === "ArrowDown" ? 1 : -1));
+      } else if (e.key === "Home" && !menu.hidden) {
+        e.preventDefault(); highlight(0);
+      } else if (e.key === "End" && !menu.hidden) {
+        e.preventDefault(); highlight(sel.options.length - 1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (!menu.hidden && focusIdx >= 0) {
+          e.preventDefault();
+          const opts = [...menu.querySelectorAll(".zev-cselect-opt:not(:disabled)")];
+          if (opts[focusIdx]) choose(Number(opts[focusIdx].dataset.idx));
+        }
+      } else if (e.key === "Escape" && !menu.hidden) {
+        e.preventDefault(); close();
+      }
+    });
     menu.addEventListener("click", (e) => {
       const opt = e.target.closest(".zev-cselect-opt");
-      if (!opt) return;
-      sel.selectedIndex = Number(opt.dataset.idx);
-      syncLabel();
-      close();
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      if (!opt || opt.disabled) return;
+      choose(Number(opt.dataset.idx));
     });
     document.addEventListener("click", (e) => {
       if (!menu.hidden && !wrap.contains(e.target)) close();
@@ -4392,6 +4455,7 @@ $("details")?.addEventListener("click", async (e) => {
       if (e.key === "Escape" && !menu.hidden) { close(); btn.focus(); }
     });
     sel.addEventListener("change", syncLabel);
+    new MutationObserver(syncLabel).observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
 
     syncLabel();
     sel.parentNode.insertBefore(wrap, sel);

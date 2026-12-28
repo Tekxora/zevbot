@@ -65,14 +65,14 @@
 
     <main class="chat">
       <header class="chat-header">
-        <button class="hb sb-expand" id="sb-expand" type="button" title="Show sidebar" aria-label="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M9.5 4.5v15"/></svg></button>
-        <button class="icon-btn raised" id="sidebar-toggle" title="Back to bots" aria-label="Back to bots"><svg class="ico-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
-        <button class="bot-pill raised" id="bot-pill" title="Bot settings"></button>
+        <button class="hb sb-expand" id="sb-expand" type="button" data-tip="Show sidebar" aria-label="Show sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M9.5 4.5v15"/></svg></button>
+        <button class="icon-btn raised" id="sidebar-toggle" data-tip="Back to bots" aria-label="Back to bots"><svg class="ico-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="bot-pill raised" id="bot-pill" role="button" tabindex="0" aria-label="Bot settings"></div>
         <div class="hdr-right">
           <div class="cap" id="agents-cap">
-            <button class="hb agents-toggle" id="agents-toggle" type="button" title="Sub-agents" aria-label="Sub-agents" aria-haspopup="dialog" aria-expanded="false" aria-controls="agents-pop"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="5.5" cy="16.5" r="2.5"/><circle cx="18.5" cy="16.5" r="2.5"/><path d="M10.2 9.6 7 14.2M13.8 9.6l3.2 4.6"/></svg><span class="agents-count" id="agents-count"></span></button>
-            <button class="hb work-toggle" id="work-toggle" type="button" title="Work handed out" aria-label="Work handed out" aria-controls="work" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg><span class="work-count"></span></button>
-            <button class="hb" id="hdr-computer" type="button" title="Bot's computer" aria-label="Bot's computer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8.5 20h7M12 16.5V20"/></svg></button>
+            <button class="hb agents-toggle" id="agents-toggle" type="button" data-tip="Sub-agents" aria-label="Sub-agents" aria-haspopup="dialog" aria-expanded="false" aria-controls="agents-pop"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="5.5" cy="16.5" r="2.5"/><circle cx="18.5" cy="16.5" r="2.5"/><path d="M10.2 9.6 7 14.2M13.8 9.6l3.2 4.6"/></svg><span class="agents-count" id="agents-count"></span></button>
+            <button class="hb work-toggle" id="work-toggle" type="button" data-tip="Work handed out" aria-label="Work handed out" aria-controls="work" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg><span class="work-count"></span></button>
+            <button class="hb" id="hdr-computer" type="button" data-tip="Bot's computer" aria-label="Bot's computer"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8.5 20h7M12 16.5V20"/></svg></button>
           </div>
         </div>
       </header>
@@ -128,6 +128,7 @@
         </div>
         <div class="voice-toast" id="voice-toast" role="status" aria-live="polite" hidden></div>
       </form>
+      <section class="lc-overlay" id="live-call" aria-label="Live call" hidden></section>
     </main>
 
     <section class="workspace" id="workspace" aria-live="polite" hidden></section>
@@ -423,6 +424,7 @@
   </dialog>
   <script src="avatars.js?v=dev" defer></script>
   <script src="app.js?v=dev" defer></script>
+  <script src="live-call.js?v=dev" defer></script>
   <script src="workspace.js?v=dev" defer></script>
   <script src="about.js?v=dev" defer></script>
 <dialog id="notifications-dialog" class="ai-dialog compact-dialog"><button class="dialog-close" data-close="notifications-dialog" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h2>Notifications</h2><p>Get replies and permission requests while ZevBot is closed. Your phone controls notification sounds and Do Not Disturb.</p><p id="notification-status" role="status"></p><div class="ai-actions"><button class="nb-btn primary" id="push-enable">Enable on this device</button><button class="nb-btn" id="push-test">Send test</button><button class="nb-btn" id="push-disable">Disable on this device</button></div></dialog>
