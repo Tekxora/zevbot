@@ -512,6 +512,7 @@ impl App {
         fields.remove("created_at");
         fields.remove("section_id");
         v["sectionId"] = json!(b.section_id);
+        v["voice"] = json!(crate::voice_call::get_bot_voice(&self.db, &b.id));
         v["lastAt"] = json!(last.as_ref().map(|m| m.created_at));
         v["preview"] = json!(last.as_ref().map(preview).unwrap_or_default());
         let work = self.work_label(&b.id);

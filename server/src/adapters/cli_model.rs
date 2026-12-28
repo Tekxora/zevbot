@@ -702,7 +702,7 @@ pub async fn completion(
         return session_completion(data, model, history, tools, effort, emit).await;
     }
     if kind == "codex"
-        && let Ok(usage) = codex_rpc(data, "account/rateLimits/read", json!({})).await
+        && let Ok(usage) = cached_codex_rate_limits(data).await
     {
         for w in ["primary", "secondary"] {
             let bucket = &usage["rateLimits"][w];
@@ -878,7 +878,7 @@ fn session_command(data: &FilePath, model: &str, effort: Option<&str>, dir: &Fil
     // Claude gives a silent tool up after a while on its own; 0 turns that off.
     c.env("MCP_TOOL_TIMEOUT", "86400000")
         .env("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0")
-        .env("MAX_MCP_OUTPUT_TOKENS", "60000")
+        .env("MAX_MCP_OUTPUT_TOKENS", crate::env("ZEV_MAX_MCP_OUTPUT_TOKENS", "24000"))
         .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
     c.args(session_args(model, effort));
     Ok(c)
@@ -918,7 +918,7 @@ async fn antigravity_completion(
 ) -> Result<Value, ModelError> {
     let base = root(data, antigravity::ID).join("sessions");
     std::fs::create_dir_all(&base).map_err(|_| "Cannot prepare the Antigravity session")?;
-    let key = format!("{}/{model}", antigravity::ID);
+    let key = antigravity_session_key(model, history);
     let spawn = |dir: &FilePath| {
         antigravity::write_session(dir, ("/zev-mcp", "/zev-session/mcp.sock"), tools)?;
         let mut c = inference_command_with(data, antigravity::ID, Some(dir))?;
@@ -927,9 +927,54 @@ async fn antigravity_completion(
     };
     super::claude_session::completion(&base, &key, history, tools, &limited, &spawn, emit).await
 }
-/// Stable Claude session map key: never includes `effort` so effort changes cannot fork a live session.
+/// Stable Claude session map key: never includes effort so effort changes cannot fork a live session.
 fn session_key(model: &str) -> String {
     format!("claude/{model}")
+}
+
+/// Per-bot/conversation Antigravity session key so concurrent bots on the same model never collide
+/// or invalidate each other's prompt cache.
+pub(crate) fn antigravity_session_key(model: &str, history: &[Value]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut has_sys = false;
+    for m in history.iter().filter(|m| m["role"] == "system") {
+        has_sys = true;
+        if let Some(s) = m["content"].as_str() {
+            s.hash(&mut h);
+        } else {
+            m["content"].to_string().hash(&mut h);
+        }
+    }
+    if !has_sys {
+        // Fallback scope to the first non-system turn if no system prompt was provided.
+        if let Some(first) = history.first() {
+            first["role"].as_str().unwrap_or("").hash(&mut h);
+            first["content"].to_string().hash(&mut h);
+        }
+    }
+    format!("{}/{model}/b-{:016x}", antigravity::ID, h.finish())
+}
+
+/// Short TTL cache (60s) for Codex account/rateLimits/read so multi-round tool loops do not
+/// spawn an extra codex app-server subprocess before every single round.
+async fn cached_codex_rate_limits(data: &FilePath) -> Result<Value, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(60);
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Value)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = data.to_path_buf();
+    if let Some((at, val)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()
+        && at.elapsed() < TTL
+    {
+        return Ok(val);
+    }
+    let fresh = codex_rpc(data, "account/rateLimits/read", json!({})).await?;
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), fresh.clone()));
+    Ok(fresh)
 }
 #[cfg(test)]
 pub(crate) fn session_args_for_test(model: &str, effort: Option<&str>) -> Vec<String> {
@@ -1563,6 +1608,30 @@ mod tests {
         // Codex parenthetical cleanup:
         assert_eq!(clean_model_label("GPT-6.2-Astra (gpt-6.2-astra)", "gpt-6.2-astra"), "GPT-6.2-Astra");
         assert_eq!(clean_model_label("GPT-5.5 (gpt-5.5)", "gpt-5.5"), "GPT-5.5");
+    }
+
+    #[test]
+    fn antigravity_session_key_isolates_concurrent_bots() {
+        let bot_a = vec![
+            json!({"role": "system", "content": "You are Bot Alpha in /workspace/alpha"}),
+            json!({"role": "user", "content": "Build feature A"}),
+        ];
+        let bot_a_turn2 = vec![
+            json!({"role": "system", "content": "You are Bot Alpha in /workspace/alpha"}),
+            json!({"role": "user", "content": "Build feature A"}),
+            json!({"role": "assistant", "content": "Working on it"}),
+            json!({"role": "user", "content": "Next step"}),
+        ];
+        let bot_b = vec![
+            json!({"role": "system", "content": "You are Bot Beta in /workspace/beta"}),
+            json!({"role": "user", "content": "Build feature B"}),
+        ];
+        let k_a1 = antigravity_session_key("gemini-3", &bot_a);
+        let k_a2 = antigravity_session_key("gemini-3", &bot_a_turn2);
+        let k_b = antigravity_session_key("gemini-3", &bot_b);
+        assert!(k_a1.starts_with("antigravity/gemini-3/"));
+        assert_eq!(k_a1, k_a2, "same bot must reuse its Antigravity session across turns");
+        assert_ne!(k_a1, k_b, "different bots on the same model must never share an Antigravity session");
     }
 
     #[test]

@@ -44,12 +44,32 @@ fn mail_bot(app: &App) -> Option<crate::db::Bot> {
         .cloned()
 }
 
+/// Extracts compact email-relevant rules from ROLE.md and MEMORY.md so mailwatch never
+/// stuffs 8,000+ chars of unrelated bot memory into a cold background side-call.
 fn rules(app: &App, bot: &str) -> String {
     let read = |name: &str| std::fs::read_to_string(app.bot_dir(bot).join(name)).unwrap_or_default();
-    let mut text = format!("{}\n\n{}", read("ROLE.md"), read("MEMORY.md"));
-    if text.chars().count() > 8000 {
-        text = text.chars().rev().take(8000).collect::<Vec<_>>().into_iter().rev().collect();
-    }
+    let combined = format!("{}\n\n{}", read("ROLE.md"), read("MEMORY.md"));
+    let relevant: Vec<&str> = combined
+        .lines()
+        .filter(|line| {
+            let l = line.to_lowercase();
+            l.contains("mail")
+                || l.contains("inbox")
+                || l.contains("newsletter")
+                || l.contains("alert")
+                || l.contains("urgent")
+                || l.contains("notify")
+                || l.contains("roman urdu")
+                || l.contains("urdu")
+                || l.contains("language")
+                || l.contains("rule")
+        })
+        .collect();
+    let text = if relevant.is_empty() {
+        combined.chars().take(1500).collect::<String>()
+    } else {
+        relevant.join("\n").chars().take(2000).collect::<String>()
+    };
     text
 }
 

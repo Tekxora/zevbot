@@ -715,18 +715,17 @@ async fn complete(
     let (connection, model) = id.split_once('/').ok_or("Choose a connected model")?;
     // A Claude session takes images; the one-shot structured CLI calls do not.
     let claude_session = connection == "claude" && !tools.is_empty() && adapters::claude_session::enabled();
-    if !crate::vision::enabled() || matches!(connection, "codex" | adapters::antigravity::ID) || (connection == "claude" && !claude_session) {
+    if !crate::vision::enabled_for(id) || matches!(connection, "codex" | adapters::antigravity::ID) || (connection == "claude" && !claude_session) {
         crate::vision::strip(&mut history);
     }
     match send(data, connection, model, &history, tools, effort, sampling, emit).await {
         Err(e) if e.rejected && crate::vision::has_images(&history) => {
             // Providers without image support reject the request; continue in text. Vision is
-            // turned off only when the text-only request then succeeds, so a rejection with
-            // another cause does not cost the model its eyes.
+            // turned off only for this specific provider/model when the text-only request succeeds.
             crate::vision::strip(&mut history);
             let result = send(data, connection, model, &history, tools, effort, sampling, emit).await;
             if result.is_ok() {
-                crate::vision::disable();
+                crate::vision::disable_for(id);
             }
             result
         }
@@ -978,7 +977,8 @@ pub(crate) mod tests {
             text.starts_with("What is this?\n[image not shown"),
             "{text}"
         );
-        assert!(!crate::vision::enabled());
+        assert!(!crate::vision::enabled_for("test/text-only"));
+        assert!(crate::vision::enabled_for("test/other-vision-model"));
         task.abort();
         std::fs::remove_dir_all(dir).unwrap();
     }

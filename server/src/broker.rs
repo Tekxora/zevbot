@@ -987,10 +987,43 @@ fn ceilings() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, u3
 fn provider_ceiling(model: &str) -> u32 {
     ceilings().lock().unwrap_or_else(|e| e.into_inner()).get(model).copied().unwrap_or(u32::MAX)
 }
+const CEILINGS_PREF_KEY: &str = "model_output_ceilings_v1";
+
+fn ceilings_loaded() -> &'static std::sync::atomic::AtomicBool {
+    static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    &LOADED
+}
+
+/// Loads persisted per-model output ceilings from SQLite once per process so server restarts
+/// do not burn rejected first requests against endpoints with smaller max_tokens limits.
+fn ensure_ceilings_loaded(app: &AppState) {
+    if ceilings_loaded().swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let raw = app.db.permission(CEILINGS_PREF_KEY, "");
+    if let Ok(saved) = serde_json::from_str::<std::collections::BTreeMap<String, u32>>(&raw) {
+        let mut map = ceilings().lock().unwrap_or_else(|e| e.into_inner());
+        for (k, v) in saved {
+            if v >= MIN_OUTPUT {
+                let slot = map.entry(k).or_insert(u32::MAX);
+                *slot = (*slot).min(v);
+            }
+        }
+    }
+}
+
 fn remember_ceiling(model: &str, cap: u32) {
     let mut map = ceilings().lock().unwrap_or_else(|e| e.into_inner());
     let slot = map.entry(model.to_string()).or_insert(u32::MAX);
     *slot = (*slot).min(cap);
+}
+
+fn remember_ceiling_persisted(app: &AppState, model: &str, cap: u32) {
+    remember_ceiling(model, cap);
+    let snapshot = ceilings().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Ok(json_str) = serde_json::to_string(&snapshot) {
+        let _ = app.db.set_permission(CEILINGS_PREF_KEY, &json_str);
+    }
 }
 #[cfg(test)]
 fn reset_ceilings() {
@@ -1250,7 +1283,7 @@ async fn step_down_cap(
         sampling.max_tokens = next;
         *result = route.complete_retrying(app, request, tools, effort, sampling, relay).await;
         if result.is_ok() {
-            remember_ceiling(route.active(), sampling.max_tokens);
+            remember_ceiling_persisted(app, route.active(), sampling.max_tokens);
             trace(app, &bot.id, "nudge", "{}", &format!("The model endpoint refused a larger output cap; {} tokens is used.", sampling.max_tokens), None);
         }
     }
@@ -1283,6 +1316,7 @@ async fn ask(
     purpose: &str,
     emit: &mut (impl FnMut(AgentEvent) + Send),
 ) -> Result<Value, String> {
+    ensure_ceilings_loaded(app);
     let started = Instant::now();
     let (mut input, mut output) = (0u64, 0u64);
     if stream == Stream::Final {
@@ -1488,6 +1522,7 @@ pub async fn run(
     let result = {
         let future = async {
             let mut failures = 0usize;
+            let mut last_issue_checkin: Option<Instant> = None;
             let mut failed_calls = std::collections::HashSet::new();
             let mut failed_browser: Vec<String> = Vec::new();
             let mut browser_guard = crate::browser_guard::BrowserLoopGuard::new();
@@ -2092,6 +2127,18 @@ pub async fn run(
                 }
                 if failures >= 3 {
                     context::note(&mut history, "Several consecutive tools failed. Do not keep retrying the same broken path. Describe the observed blocker, the last verified state, and what the owner can do. Only use a different tool if it resolves the blocker.");
+                }
+                // Non-blocking issue check-in: notify the owner if repeated errors occur on a long run,
+                // asking whether to continue or stop, without force-aborting active work.
+                let should_checkin = failures == 4
+                    && last_issue_checkin.is_none_or(|t| t.elapsed() >= Duration::from_secs(600));
+                if should_checkin {
+                    last_issue_checkin = Some(Instant::now());
+                    let msg = "Heads up: I hit several consecutive tool errors while working on this task. I am still trying an alternative approach — let me know if you want me to keep going or stop.";
+                    emit(AgentEvent::Progress(msg.into()));
+                    if lane.is_none() {
+                        app.say_routine(&bot.id, msg);
+                    }
                 }
             }
             history.push(json!({"role":"user","content":if looping {

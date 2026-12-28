@@ -86,6 +86,7 @@ mod video_qa;
 mod video_visual_checks;
 mod vision;
 mod voice;
+mod voice_call;
 mod voice_live;
 mod voice_typing;
 mod workspace_actions;
@@ -394,6 +395,10 @@ pub(crate) fn api_router() -> Router<AppState> {
         .route("/voice-typing/clean", post(voice_typing::handle_clean))
         .route("/voice-live", get(voice_live::handle))
         .route("/voice-live/check", get(voice_live::check))
+        .route("/voice/catalog", get(voice_call::catalog))
+        .route("/voice/preview", post(voice_call::preview))
+        .route("/voice/call", get(voice_call::handle_call))
+        .route("/bots/{id}/voice", get(voice_call::get_voice).put(voice_call::update_voice))
         .route("/preferences/default-model", patch(set_default_model))
         .route("/preferences/provider", get(get_provider).put(set_provider))
         .route("/preferences/media", get(get_media).put(set_media))
@@ -687,10 +692,28 @@ async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response
     if req.uri().path().starts_with("/api/auth/") {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let ip = http::client_ip(req.headers());
+    let limiter = http::auth_rate_limiter();
+    if !password.is_empty()
+        && let Err(retry_after) = limiter.check(&ip)
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(json!({"error": "Too many failed login attempts. Try again shortly.", "retryAfter": retry_after})),
+        )
+            .into_response();
+    }
     let ok = password.is_empty() || http::may_enter(h, password, &app.cfg.bot_token);
     if ok {
+        if !password.is_empty() {
+            limiter.record_success(&ip);
+        }
         next.run(req).await
     } else {
+        if !h.is_empty() {
+            limiter.record_failure(&ip);
+        }
         (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Basic realm=\"ZevBot\"")],

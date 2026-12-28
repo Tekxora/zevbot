@@ -305,7 +305,7 @@ async fn serve(stream: UnixStream, tools: Arc<Vec<Value>>, calls: mpsc::Unbounde
                 let id = id.clone();
                 tokio::spawn(async move {
                     let result = match (sent, rx.await) {
-                        (true, Ok(result)) => result,
+                        (true, Ok(result)) => cap_mcp_result(result),
                         _ => json!({"content":[{"type":"text","text":NOT_RUN}],"isError":true}),
                     };
                     let line = format!("{}\n", json!({"jsonrpc":"2.0","id":id,"result":result}));
@@ -319,6 +319,32 @@ async fn serve(stream: UnixStream, tools: Arc<Vec<Value>>, calls: mpsc::Unbounde
             }
         }
     }
+}
+
+/// Maximum characters for a single MCP tool output text block (~16k-20k tokens).
+/// Keeps single noisy tool calls from blowing out prompt context while leaving multi-hour runs unlimited.
+const MAX_MCP_RESULT_CHARS: usize = 64_000;
+
+fn cap_mcp_result(mut result: Value) -> Value {
+    if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
+        for item in items {
+            if item["type"] == "text"
+                && let Some(text) = item["text"].as_str()
+                && text.len() > MAX_MCP_RESULT_CHARS
+            {
+                let head_end = text.floor_char_boundary(MAX_MCP_RESULT_CHARS * 3 / 4);
+                let tail_start = text.ceil_char_boundary(text.len().saturating_sub(MAX_MCP_RESULT_CHARS / 5));
+                let omitted = text.len().saturating_sub(head_end + (text.len() - tail_start));
+                let truncated = format!(
+                    "{}\n\n[... {omitted} bytes omitted from this single tool output to protect context/rate limits. Read specific ranges or write output to a file if you need the rest ...]\n\n{}",
+                    &text[..head_end],
+                    &text[tail_start..]
+                );
+                item["text"] = json!(truncated);
+            }
+        }
+    }
+    result
 }
 
 async fn start(

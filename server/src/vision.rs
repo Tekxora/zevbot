@@ -2,7 +2,8 @@
 //! `ZEV_VISION=off`, CLI model connections and providers that reject images get a text note instead.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 
 /// Largest image sent to the model.
 pub const MAX_BYTES: usize = 5 * 1024 * 1024;
@@ -21,15 +22,33 @@ pub const IMAGE_BUDGET_CHARS: usize = 6_000;
 const OMITTED: &str = "[image not shown: this model connection does not accept images]";
 pub(crate) const PRUNED: &str = "[earlier image removed to save context]";
 
-static REJECTED: AtomicBool = AtomicBool::new(false);
-
-pub fn enabled() -> bool {
-    !REJECTED.load(Ordering::Relaxed) && crate::env("ZEV_VISION", "on") != "off"
+fn rejected_models() -> &'static Mutex<HashSet<String>> {
+    static REJECTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    REJECTED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// The provider refused a request carrying images: send notes instead until restart.
-pub fn disable() {
-    REJECTED.store(true, Ordering::Relaxed);
+/// Whether vision is enabled globally via environment (ZEV_VISION != "off").
+pub fn enabled() -> bool {
+    crate::env("ZEV_VISION", "on") != "off"
+}
+
+/// Whether vision is enabled for a specific provider/model id.
+/// A non-vision model rejecting images only disables vision for that model, never globally.
+pub fn enabled_for(model_id: &str) -> bool {
+    enabled() && !rejected_models().lock().unwrap_or_else(|e| e.into_inner()).contains(model_id)
+}
+
+/// The provider refused a request carrying images for this specific provider/model:
+/// send text notes for that model only without affecting other vision-capable models.
+pub fn disable_for(model_id: &str) {
+    if !model_id.is_empty() {
+        rejected_models().lock().unwrap_or_else(|e| e.into_inner()).insert(model_id.to_string());
+    }
+}
+
+#[cfg(test)]
+pub fn reset_disabled_for_test() {
+    rejected_models().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 pub fn media_type(path: &str) -> Option<&'static str> {
@@ -261,5 +280,17 @@ mod tests {
         let pruned = prune_if_batch(&mut history);
         assert_eq!(pruned, 5);
         assert_eq!(total_images(&history), 1);
+    }
+
+    #[test]
+    fn disabling_vision_for_one_model_never_disables_other_models() {
+        reset_disabled_for_test();
+        assert!(enabled_for("deepseek/deepseek-chat"));
+        assert!(enabled_for("openai/gpt-4.1"));
+        disable_for("deepseek/deepseek-chat");
+        assert!(!enabled_for("deepseek/deepseek-chat"));
+        assert!(enabled_for("openai/gpt-4.1"), "other models must remain vision-capable");
+        assert!(enabled(), "global env toggle must remain intact");
+        reset_disabled_for_test();
     }
 }
