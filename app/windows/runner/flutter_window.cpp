@@ -171,10 +171,16 @@ void FlutterWindow::SetFloatingPopupExpanded(bool expanded) {
   if (!is_floating_mode_) return;
   RECT r{};
   GetWindowRect(hwnd_, &r);
-  int w = expanded ? 344 : 76;
-  int h = expanded ? 280 : 76;
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  int w = expanded ? 404 : 76;
+  int h = expanded ? 626 : 76;
   int nx = r.right - w;
   int ny = r.bottom - h;
+  if (nx < work.left + 8) nx = work.left + 8;
+  if (ny < work.top + 8) ny = work.top + 8;
+  if (nx + w > work.right - 8) nx = work.right - w - 8;
+  if (ny + h > work.bottom - 8) ny = work.bottom - h - 8;
   SetWindowPos(hwnd_, HWND_TOPMOST, nx, ny, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 

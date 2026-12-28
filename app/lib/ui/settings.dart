@@ -32,12 +32,90 @@ String localTime(num seconds) {
   return '${d.month}/${d.day}/${d.year}, $h:${two(d.minute)}:${two(d.second)} ${d.hour < 12 ? 'AM' : 'PM'}';
 }
 
-/// Settings (web `#settings`): full screen on a phone, with the section pills on top.
+/// Icons for each Settings section in the desktop modal sidebar.
+const _settingsIcons = <String, String>{
+  'general': ZIcons.gear,
+  'security': ZIcons.lock,
+  'usage': ZIcons.usage,
+  'provider': ZIcons.chip,
+  'integrations': ZIcons.apps,
+  'websites': ZIcons.websitesNav,
+  'media': ZIcons.image,
+  'gpu': ZIcons.video,
+  'permissions': ZIcons.shield,
+  'computer': ZIcons.desktop,
+  'vault': ZIcons.key,
+  'about': ZIcons.star,
+};
+
+/// Opens Settings as a centered desktop popup modal (matching the ZevBot website's
+/// Settings dialog) over a dimmed backdrop.
+Future<void> showSettingsModal(
+  BuildContext context, {
+  required Store store,
+  required String tab,
+  required bool restricted,
+  required VoidCallback onReload,
+  required VoidCallback onLoggedOut,
+}) {
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: !restricted,
+    barrierLabel: 'Close settings',
+    barrierColor: const Color(0x66000000),
+    transitionDuration: const Duration(milliseconds: 170),
+    pageBuilder: (ctx, a, b) => PopScope(
+      canPop: !restricted,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 900, maxHeight: 640),
+            child: SettingsScreen(
+              store: store,
+              tab: restricted ? 'security' : tab,
+              restricted: restricted,
+              modal: true,
+              onClose: () {
+                if (!restricted) Navigator.of(ctx).maybePop();
+              },
+              onReload: onReload,
+              onLoggedOut: onLoggedOut,
+            ),
+          ),
+        ),
+      ),
+    ),
+    transitionBuilder: (ctx, a, b, child) {
+      final curved = CurvedAnimation(parent: a, curve: Z.spring, reverseCurve: Z.ease);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: .96, end: 1).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+/// Settings (web `#settings`): centered two-pane popup modal on desktop (`modal: true`),
+/// full screen on a phone with the section menu.
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.store, required this.tab, required this.restricted, required this.onClose, required this.onReload, required this.onLoggedOut});
+  const SettingsScreen({
+    super.key,
+    required this.store,
+    required this.tab,
+    required this.restricted,
+    required this.onClose,
+    required this.onReload,
+    required this.onLoggedOut,
+    this.modal = false,
+  });
   final Store store;
   final String tab;
   final bool restricted;
+  final bool modal;
   final VoidCallback onClose, onReload, onLoggedOut;
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -67,6 +145,109 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'about' => AboutPanel(store: s),
       _ => _Vault(store: s),
     };
+    // Desktop centered popup modal layout (matching the ZevBot website's Settings dialog)
+    if (widget.modal) {
+      final dark = Z.isDark;
+      final railBg = dark ? const Color(0xFF141416) : const Color(0xFFF7F8FA);
+      return Material(
+        color: Colors.transparent,
+        child: Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: Z.surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: dark ? Z.lineStrong : const Color(0x1A0F172A)),
+            boxShadow: [
+              BoxShadow(
+                color: dark ? const Color(0x99000000) : const Color(0x280F172A),
+                blurRadius: 36,
+                offset: const Offset(0, 16),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              // Left navigation rail inside the Settings popup modal
+              Container(
+                width: 224,
+                decoration: BoxDecoration(
+                  color: railBg,
+                  border: Border(right: BorderSide(color: Z.line)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 18, 14, 10),
+                      child: Text('Settings', style: Z.t(16, weight: FontWeight.w700, spacing: -.2)),
+                    ),
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(10, 2, 10, 14),
+                        children: [
+                          for (final t in tabs)
+                            _SettingsModalNavItem(
+                              icon: _settingsIcons[t] ?? ZIcons.gear,
+                              label: settingsTitles[t]!,
+                              selected: t == tab,
+                              disabled: widget.restricted && t != 'security',
+                              onTap: () => setState(() => tab = t),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // Right scrollable content pane
+              Expanded(
+                child: Column(
+                  children: [
+                    Container(
+                      height: 58,
+                      padding: const EdgeInsets.fromLTRB(22, 0, 14, 0),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: Z.line)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              settingsTitles[tab]!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Z.t(18, weight: FontWeight.w600, spacing: -.2),
+                            ),
+                          ),
+                          if (!widget.restricted)
+                            Tooltip(
+                              message: 'Close settings',
+                              waitDuration: const Duration(milliseconds: 350),
+                              child: CardIconButton(icon: ZIcons.close, label: 'Close settings', onTap: widget.onClose),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 140),
+                        switchInCurve: Z.ease,
+                        child: ListView(
+                          key: ValueKey(tab),
+                          padding: const EdgeInsets.fromLTRB(22, 16, 22, 24),
+                          children: [body],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return ColoredBox(
       color: Z.surface,
       child: Column(
@@ -2314,6 +2495,75 @@ class _SiteFormState extends State<_SiteForm> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SettingsModalNavItem extends StatefulWidget {
+  const _SettingsModalNavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.disabled,
+    required this.onTap,
+  });
+  final String icon, label;
+  final bool selected, disabled;
+  final VoidCallback onTap;
+
+  @override
+  State<_SettingsModalNavItem> createState() => _SettingsModalNavItemState();
+}
+
+class _SettingsModalNavItemState extends State<_SettingsModalNavItem> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    final sel = widget.selected;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      cursor: widget.disabled ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      child: Opacity(
+        opacity: widget.disabled ? .4 : 1,
+        child: GestureDetector(
+          onTap: widget.disabled ? null : () {
+            Haptic.tap();
+            widget.onTap();
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            margin: const EdgeInsets.only(bottom: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: sel
+                  ? Z.accentSoft
+                  : (_hover ? Z.bgHover.withValues(alpha: .55) : Colors.transparent),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                ZIcon(widget.icon, size: 15.5, color: sel ? Z.accent : Z.textDim),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Z.t(
+                      13.5,
+                      weight: sel ? FontWeight.w600 : FontWeight.w500,
+                      color: sel ? Z.accent : Z.text,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

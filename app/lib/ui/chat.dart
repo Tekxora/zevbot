@@ -1936,8 +1936,11 @@ class _ChatScreenState extends State<ChatScreen> {
                   children: [
                     if (phone) Positioned(left: 12, top: 1, child: GlassIconButton(icon: ZIcons.back, label: 'Back to bots', onTap: widget.onBack!)),
                     Align(
+                      alignment: phone ? Alignment.center : Alignment.centerLeft,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: HeaderTools.width + 20),
+                        padding: phone
+                            ? const EdgeInsets.symmetric(horizontal: HeaderTools.width + 20)
+                            : const EdgeInsets.fromLTRB(16, 0, HeaderTools.width + 20, 0),
                         child: Glass(
                           height: 46,
                           padding: const EdgeInsets.fromLTRB(6, 0, 6, 0),

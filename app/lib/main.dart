@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'glass.dart';
 import 'markdown.dart';
 import 'notify.dart';
 import 'store.dart';
@@ -13,6 +14,7 @@ import 'theme.dart';
 import 'ui/about.dart';
 import 'desktop/desktop_controller.dart';
 import 'ui/chat.dart';
+import 'ui/desktop_sidebar.dart';
 import 'ui/floating_avatar.dart';
 import 'ui/common.dart';
 import 'ui/details.dart';
@@ -224,6 +226,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   String _loadError = '';
   bool _settingsOpen = false, _setupDone = false, _ending = false;
   bool _floatingMode = false;
+  bool _sidebarCollapsed = false;
   final Set<String> _notified = {};
 
   bool get _restricted => widget.restricted && !_setupDone;
@@ -423,45 +426,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   Future<void> _openSettings(String tab) async {
     if (_settingsOpen || !mounted) return;
     _settingsOpen = true;
-    await Navigator.of(context).push(
-      PageRouteBuilder(
-        transitionDuration: const Duration(milliseconds: 150),
-        reverseTransitionDuration: const Duration(milliseconds: 150),
-        pageBuilder: (context, a, b) => PopScope(
-          // Security setup can only be left by finishing it (or logging out).
-          canPop: !_restricted,
-          child: SettingsScreen(
-            store: store,
-            tab: _restricted ? 'security' : tab,
-            restricted: _restricted,
-            onClose: () {
-              if (!_restricted) Navigator.of(context).maybePop();
-            },
-            onReload: () {
-              if (_restricted) {
-                _setupDone = true;
-                Navigator.of(context).pop();
-                widget.onSetupDone();
-                _load();
-              } else {
-                store.resync();
-              }
-            },
-            onLoggedOut: _logout,
-          ),
-        ),
-        transitionsBuilder: (context, a, b, child) {
-          final s = CurvedAnimation(parent: a, curve: Z.spring, reverseCurve: Z.ease);
-          return FadeTransition(
-            opacity: CurvedAnimation(parent: a, curve: Z.ease),
-            child: SlideTransition(
-              position: Tween(begin: const Offset(0, .04), end: Offset.zero).animate(s),
-              child: child,
+    void handleReload() {
+      if (_restricted) {
+        _setupDone = true;
+        Navigator.of(context).pop();
+        widget.onSetupDone();
+        _load();
+      } else {
+        store.resync();
+      }
+    }
+
+    final desktopModal = MediaQuery.of(context).size.width >= 760;
+    if (desktopModal) {
+      await showSettingsModal(
+        context,
+        store: store,
+        tab: _restricted ? 'security' : tab,
+        restricted: _restricted,
+        onReload: handleReload,
+        onLoggedOut: _logout,
+      );
+    } else {
+      await Navigator.of(context).push(
+        PageRouteBuilder(
+          transitionDuration: const Duration(milliseconds: 150),
+          reverseTransitionDuration: const Duration(milliseconds: 150),
+          pageBuilder: (context, a, b) => PopScope(
+            // Security setup can only be left by finishing it (or logging out).
+            canPop: !_restricted,
+            child: SettingsScreen(
+              store: store,
+              tab: _restricted ? 'security' : tab,
+              restricted: _restricted,
+              onClose: () {
+                if (!_restricted) Navigator.of(context).maybePop();
+              },
+              onReload: handleReload,
+              onLoggedOut: _logout,
             ),
-          );
-        },
-      ),
-    );
+          ),
+          transitionsBuilder: (context, a, b, child) {
+            final s = CurvedAnimation(parent: a, curve: Z.spring, reverseCurve: Z.ease);
+            return FadeTransition(
+              opacity: CurvedAnimation(parent: a, curve: Z.ease),
+              child: SlideTransition(
+                position: Tween(begin: const Offset(0, .04), end: Offset.zero).animate(s),
+                child: child,
+              ),
+            );
+          },
+        ),
+      );
+    }
     _settingsOpen = false;
   }
 
@@ -610,25 +627,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
     );
   }
 
-  Widget _wide(Widget list, Widget chat, Widget panel) => Column(
+  Widget _wide(Widget list, Widget chat, Widget panel) => Row(
     children: [
-      WorkspaceTabs(tab: _tab, onTab: _setTab, wide: true),
-      Expanded(
-        child: _tab != 0
-            ? list
-            : Row(
-    children: [
-      SizedBox(width: 340, child: list),
-      VerticalDivider(width: 1, thickness: 1, color: Z.line),
-      Expanded(child: chat),
       AnimatedSize(
-        duration: const Duration(milliseconds: 150),
+        duration: const Duration(milliseconds: 170),
         curve: Z.ease,
-        child: _panel == _Panel.none ? const SizedBox(width: 0) : SizedBox(width: 400, child: panel),
-      ),
-    ],
+        alignment: Alignment.centerLeft,
+        child: _sidebarCollapsed
+            ? const SizedBox(width: 0)
+            : DesktopSidebar(
+                store: store,
+                tab: _tab,
+                onTab: _setTab,
+                onOpenBot: _open,
+                onNewBot: _newBot,
+                onApps: _apps,
+                onSettings: _openSettings,
+                onNotifications: _notifications,
+                onLogout: _logout,
+                usageLabel: _usageLabel,
+                onCollapse: () => setState(() => _sidebarCollapsed = true),
               ),
       ),
+      Expanded(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: _tab != 0 ? list : chat,
+            ),
+            if (_sidebarCollapsed)
+              Positioned(
+                top: 16,
+                left: 14,
+                child: Tooltip(
+                  message: 'Show sidebar',
+                  waitDuration: const Duration(milliseconds: 350),
+                  child: GlassIconButton(
+                    icon: ZIcons.sidebar,
+                    label: 'Show sidebar',
+                    size: 38,
+                    iconSize: 18,
+                    onTap: () => setState(() => _sidebarCollapsed = false),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      if (_tab == 0)
+        AnimatedSize(
+          duration: const Duration(milliseconds: 150),
+          curve: Z.ease,
+          child: _panel == _Panel.none ? const SizedBox(width: 0) : SizedBox(width: 400, child: panel),
+        ),
     ],
   );
 
