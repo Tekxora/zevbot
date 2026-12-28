@@ -576,6 +576,18 @@ pub fn call_setup_message(
                     },
                     "required": ["instruction"]
                 }
+            },
+            {
+                "name": "desktop_control",
+                "description": "Control the user's paired macOS or Windows computer (open/focus/quit apps, read/write/delete/list files, capture screen, mouse/keyboard, shell commands) strictly according to their Computer Control permissions.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": { "type": "STRING", "description": "Action name: file_read, file_write, file_delete, file_move, file_list, file_search, app_open, app_focus, app_quit, app_list_running, screen_capture, mouse_click, keyboard_type, keyboard_hotkey, shell_exec" },
+                        "params_json": { "type": "STRING", "description": "JSON object of action parameters, e.g. {\"app\":\"Safari\"} or {\"path\":\"/Users/me/notes.txt\"}" }
+                    },
+                    "required": ["action"]
+                }
             }
         ]
     }]);
@@ -752,7 +764,7 @@ fn bot_role_excerpt(app: &AppState, bot_id: &str) -> String {
 }
 
 /// Executes a live-call tool invocation and returns (tool_response_value, visual_events).
-fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Value) -> (Value, Vec<Value>) {
+async fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Value) -> (Value, Vec<Value>) {
     match name {
         "present_visual" => {
             let vis = make_visual_event(
@@ -1067,7 +1079,7 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                         let call_id = c["id"].as_str().unwrap_or("");
                                         let name = c["name"].as_str().unwrap_or("");
                                         let args = &c["args"];
-                                        let (resp_val, visuals) = execute_call_tool(&app, &bot_id, name, args);
+                                        let (resp_val, visuals) = execute_call_tool(&app, &bot_id, name, args).await;
                                         for vis in visuals {
                                             let _ = send_json(&mut socket, &vis).await;
                                         }

@@ -20,6 +20,7 @@ import '../store.dart';
 import '../theme.dart';
 import 'agents.dart';
 import 'common.dart';
+import 'live_call.dart';
 import 'list.dart' show MeAvatar;
 import 'pdf_reader.dart';
 import 'previews.dart';
@@ -1937,23 +1938,50 @@ class _ChatScreenState extends State<ChatScreen> {
                     Align(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: HeaderTools.width + 20),
-                        child: Pressable(
-                          scale: .97,
-                          onTap: widget.onDetails,
-                          semantics: '${b['name']} settings',
-                          child: Glass(
-                            height: 46,
-                            padding: const EdgeInsets.fromLTRB(6, 0, 16, 0),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                BotAvatar(id: id, color: '${b['color']}', shape: b['shape'] as String?, working: b['working'] == true, size: 34, lift: .4),
-                                const SizedBox(width: 9),
-                                Flexible(
-                                  child: Text('${b['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Z.t(16, weight: FontWeight.w600, spacing: -.2)),
+                        child: Glass(
+                          height: 46,
+                          padding: const EdgeInsets.fromLTRB(6, 0, 6, 0),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Pressable(
+                                  scale: .97,
+                                  onTap: widget.onDetails,
+                                  semantics: '${b['name']} settings',
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      BotAvatar(id: id, color: '${b['color']}', shape: b['shape'] as String?, working: b['working'] == true, size: 34, lift: .4),
+                                      const SizedBox(width: 9),
+                                      Flexible(
+                                        child: Text('${b['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Z.t(16, weight: FontWeight.w600, spacing: -.2)),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(width: 8),
+                              Tooltip(
+                                message: 'Call ${b['name']}',
+                                child: Pressable(
+                                  scale: .92,
+                                  onTap: () => LiveCallScreen.open(context, s, b),
+                                  semantics: 'Call ${b['name']}',
+                                  child: Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      color: Z.accentSoft,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Z.blue.withValues(alpha: .28)),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: ZIcon(ZIcons.phone, size: 16, color: Z.blue),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

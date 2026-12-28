@@ -17,6 +17,7 @@ import '../store.dart';
 import '../theme.dart';
 import 'chat.dart';
 import 'common.dart';
+import 'voice_settings.dart';
 import 'save.dart';
 import 'screen_touch.dart';
 
@@ -584,6 +585,7 @@ class _DetailsPanelState extends State<DetailsPanel> {
           },
         ),
         if (bot['working'] == true && bot['activeModel'] != null) Note('Currently using ${bot['activeModel']}'),
+        BotVoiceSettingsSection(store: s, botId: '${bot['id']}'),
         const DSection('Character Style'),
         DCard(
           children: [

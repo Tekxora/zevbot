@@ -13,11 +13,12 @@ import '../store.dart';
 import '../theme.dart';
 import 'about.dart';
 import 'common.dart';
+import 'computer_control.dart';
 import 'details.dart';
 import 'dialogs.dart' show ColabDetail;
 import 'list.dart' show MeAvatar;
 
-const settingsTitles = {'general': 'General', 'security': 'Account & security', 'usage': 'Usage', 'provider': 'AI connections', 'integrations': 'APIs & Integrations', 'websites': 'Websites', 'media': 'Media generation', 'gpu': 'Video rendering', 'permissions': 'Permissions', 'vault': 'Vault', 'about': 'About ZevBot'};
+const settingsTitles = {'general': 'General', 'security': 'Account & security', 'usage': 'Usage', 'provider': 'AI connections', 'integrations': 'APIs & Integrations', 'websites': 'Websites', 'media': 'Media generation', 'gpu': 'Video rendering', 'permissions': 'Permissions', 'computer': 'Computer Control', 'vault': 'Vault', 'about': 'About ZevBot'};
 
 const permissionChoices = [('ask', 'Always ask'), ('allow', 'Always allow'), ('deny', 'Always deny')];
 
@@ -46,7 +47,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String tab = widget.restricted ? 'security' : widget.tab;
   Store get s => widget.store;
 
-  List<String> get tabs => ['general', 'security', if (s.showsUsage) 'usage', 'provider', 'integrations', 'websites', 'media', 'gpu', 'permissions', 'vault', 'about'];
+  List<String> get tabs => ['general', 'security', if (s.showsUsage) 'usage', 'provider', 'integrations', 'websites', 'media', 'gpu', 'permissions', 'computer', 'vault', 'about'];
 
   @override
   Widget build(BuildContext context) {
@@ -62,6 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'media' => _Media(store: s),
       'gpu' => SingleChildScrollView(padding: const EdgeInsets.all(16), child: ColabDetail(store: s)),
       'permissions' => _Permissions(store: s),
+      'computer' => ComputerControlPanel(store: s),
       'about' => AboutPanel(store: s),
       _ => _Vault(store: s),
     };

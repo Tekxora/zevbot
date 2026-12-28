@@ -91,6 +91,7 @@ class MainActivity : FlutterActivity() {
         restoreRecognizerAudio()
         releaseVoiceRecorder(deleteFile = true)
         releasePcmStream(deleteFile = true)
+        ZevLiveCallAudio.release()
         super.onDestroy()
     }
 
@@ -643,6 +644,9 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ZevLiveCallAudio.REQ_CALL_AUDIO) {
+            ZevLiveCallAudio.onPermissionResult(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        }
         if (requestCode == ZevFilesChannel.REQ_STORAGE) {
             ZevFilesChannel.onPermission(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         }
@@ -669,6 +673,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         ZevPdfChannel.register(flutterEngine.dartExecutor.binaryMessenger)
         ZevFilesChannel.register(flutterEngine.dartExecutor.binaryMessenger, this)
+        ZevLiveCallAudio.register(flutterEngine.dartExecutor.binaryMessenger, this)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zev/push_service")
         pushChannel = channel
         channel.setMethodCallHandler { call, result ->

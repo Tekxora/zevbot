@@ -13,6 +13,7 @@ mod broker_files;
 mod codemap;
 mod colab;
 mod composio;
+mod computer_bridge;
 mod gpu;
 mod jobs;
 mod workload;
@@ -399,6 +400,10 @@ pub(crate) fn api_router() -> Router<AppState> {
         .route("/voice/preview", post(voice_call::preview))
         .route("/voice/call", get(voice_call::handle_call))
         .route("/bots/{id}/voice", get(voice_call::get_voice).put(voice_call::update_voice))
+        .route("/desktop/nodes", get(computer_bridge::get_nodes))
+        .route("/desktop/connect", get(computer_bridge::connect_ws))
+        .route("/desktop/policy", get(computer_bridge::get_policy).put(computer_bridge::put_policy))
+        .route("/desktop/execute", post(computer_bridge::execute))
         .route("/preferences/default-model", patch(set_default_model))
         .route("/preferences/provider", get(get_provider).put(set_provider))
         .route("/preferences/media", get(get_media).put(set_media))

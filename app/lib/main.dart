@@ -11,7 +11,9 @@ import 'notify.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'ui/about.dart';
+import 'desktop/desktop_controller.dart';
 import 'ui/chat.dart';
+import 'ui/floating_avatar.dart';
 import 'ui/common.dart';
 import 'ui/details.dart';
 import 'ui/dialogs.dart';
@@ -44,6 +46,15 @@ class ZevApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (_floatingMode) {
+      return FloatingAvatarShell(
+        store: store,
+        onRestoreMain: () {
+          DesktopController.instance.restoreMainWindow();
+          setState(() => _floatingMode = false);
+        },
+      );
+    }
     MediaQuery.platformBrightnessOf(context);
     return ValueListenableBuilder<String>(
       valueListenable: Z.mode,
@@ -243,6 +254,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
     store.autoOpen = _isWide();
     AppIcon.backend = widget.api;
     Notifier.instance.onOpen = _open;
+    DesktopController.instance.init();
+    DesktopController.instance.onWindowModeChanged = (floating) {
+      if (mounted) setState(() => _floatingMode = floating);
+    };
+    DesktopController.instance.onQuickSummon = () {
+      if (mounted && _floatingMode) {
+        DesktopController.instance.restoreMainWindow();
+        setState(() => _floatingMode = false);
+      }
+    };
     if (widget.restricted) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openSettings('security'));
     } else {

@@ -227,6 +227,12 @@ class ZIcons {
   static const share = '<path d="M12 15V4m-4 4 4-4 4 4M6 12v6a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6"/>';
   static const person = '<circle cx="12" cy="8.2" r="3.8"/><path d="M4.800 20c.9-3.700 3.800-5.800 7.200-5.800s6.300 2.100 7.200 5.800"/>';
   static const refresh = '<path d="M20 11a8 8 0 1 0 2 5.3"/><path d="M20 4v7h-7"/>';
+  static const phone = '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.1-8.7A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7A2 2 0 0 1 22 16.9z"/>';
+  static const phoneOff = '<path d="M10.7 13.3a16 16 0 0 0 3.4 2.6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7A2 2 0 0 1 22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1M14.1 2.1M2 2l20 20M8.1 9.9 6.8 8.6a2 2 0 0 1-.5-2.1c.3-.9.6-1.8.7-2.8A2 2 0 0 0 5.1 2h-3A2 2 0 0 0 2 4.1a19.8 19.8 0 0 0 3.1 8.7"/>';
+  static const micOff = '<path d="M2 2l20 20M18.9 13.2A7 7 0 0 1 5 11M12 18v3M8.5 21h7M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V6a3 3 0 0 0-5.7-1.3"/>';
+  static const volume = '<path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19.1 5a10 10 0 0 1 0 14"/>';
+  static const captions = '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 12h4M13 12h4M7 15.5h6M15 15.5h2"/>';
+  static const desktop = '<rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/>';
 }
 
 class ZIcon extends StatelessWidget {
