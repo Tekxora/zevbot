@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -387,6 +386,7 @@ class _BotVoiceSettingsSectionState extends State<BotVoiceSettingsSection> {
                             style: Z.t(11.5, color: Z.textDim),
                           ),
                         ),
+                        const SizedBox(width: 10),
                         Pressable(
                           onTap: _saving ? null : _save,
                           child: Text(_saving ? 'Saving…' : 'Save', style: Z.t(13, weight: FontWeight.w600, color: Z.blue)),

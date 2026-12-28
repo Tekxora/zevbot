@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show WebSocket;
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,7 +12,6 @@ import '../glass.dart';
 import '../markdown.dart';
 import '../store.dart';
 import '../theme.dart';
-import 'common.dart';
 
 /// Full-duplex Gemini Live Call overlay screen with organic animated bot orb
 /// and an inline Live Visuals panel (articles, images, files, cards, links).
@@ -636,7 +634,7 @@ class _LiveCallScreenState extends State<LiveCallScreen> with TickerProviderStat
             child: Text(v.subtitle, style: Z.t(12, color: Z.textDim, weight: FontWeight.w500)),
           ),
         if (v.content.isNotEmpty)
-          MarkdownView(text: v.content)
+          Markdown(v.content, document: true)
         else if (v.url.isNotEmpty)
           Text(v.url, style: Z.t(13, color: Z.blue)),
       ],

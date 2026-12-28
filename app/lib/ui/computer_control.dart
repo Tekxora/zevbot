@@ -148,7 +148,7 @@ class _ComputerControlPanelState extends State<ComputerControlPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text('${n['hostname'] ?? 'Desktop'}', style: Z.t(15, weight: FontWeight.w600)),
-                          Text('${n['os'] ?? ''} · ${n['arch'] ?? ''} · v${n['version'] ?? '0.1.0'}', style: Z.t(12.5, color: Z.textDim)),
+                          Text([if ('${n['os'] ?? ''}'.isNotEmpty) '${n['os']}', if ('${n['arch'] ?? ''}'.isNotEmpty) '${n['arch']}', 'v${n['version'] ?? '0.1.0'}'].join(' · '), style: Z.t(12.5, color: Z.textDim)),
                         ],
                       ),
                     ),
@@ -172,6 +172,8 @@ class _ComputerControlPanelState extends State<ComputerControlPanel> {
                   ),
                 ),
                 Switch.adaptive(
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: Z.blue,
                   value: alwaysAll,
                   onChanged: (v) => _updatePolicy({'always_allow_all': v}),
                 ),
@@ -226,6 +228,8 @@ class _ComputerControlPanelState extends State<ComputerControlPanel> {
                   ),
                 ),
                 Switch.adaptive(
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: Z.blue,
                   value: keepAvatar,
                   onChanged: (v) => _updatePolicy({'keep_floating_avatar_on_close': v}),
                 ),

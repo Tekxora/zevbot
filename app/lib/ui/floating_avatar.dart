@@ -179,6 +179,7 @@ class _FloatingAvatarShellState extends State<FloatingAvatarShell> {
                             onSubmitted: (_) => _sendQuickCommand(),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Pressable(
                           onTap: _sending ? null : _sendQuickCommand,
                           child: Container(

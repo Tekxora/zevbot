@@ -47,8 +47,8 @@ class DesktopController {
     if (!isDesktop) return;
     try {
       await _channel.invokeMethod('enterFloatingAvatarMode', {
-        if (x != null) 'x': x,
-        if (y != null) 'y': y,
+        'x': ?x,
+        'y': ?y,
       });
     } catch (_) {}
   }

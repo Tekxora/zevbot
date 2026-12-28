@@ -46,15 +46,6 @@ class ZevApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (_floatingMode) {
-      return FloatingAvatarShell(
-        store: store,
-        onRestoreMain: () {
-          DesktopController.instance.restoreMainWindow();
-          setState(() => _floatingMode = false);
-        },
-      );
-    }
     MediaQuery.platformBrightnessOf(context);
     return ValueListenableBuilder<String>(
       valueListenable: Z.mode,
@@ -232,6 +223,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   int _tab = 0;
   String _loadError = '';
   bool _settingsOpen = false, _setupDone = false, _ending = false;
+  bool _floatingMode = false;
   final Set<String> _notified = {};
 
   bool get _restricted => widget.restricted && !_setupDone;
@@ -519,6 +511,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
       listenable: store,
       builder: (context, _) {
         if (!store.loaded) return _loading();
+        if (_floatingMode) {
+          return FloatingAvatarShell(
+            store: store,
+            onRestoreMain: () {
+              DesktopController.instance.restoreMainWindow();
+              setState(() => _floatingMode = false);
+            },
+          );
+        }
         final wide = _wideSize(MediaQuery.of(context).size);
         if (store.autoOpen != wide) {
           store.autoOpen = wide;
