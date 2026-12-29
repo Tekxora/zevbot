@@ -73,7 +73,7 @@ pub fn prepare(db: &Connection) -> Result<()> {
     let features = [
         crate::planner::init, crate::article_planner::init, crate::studio::init, crate::reports::init,
         crate::bookmarks::init, crate::voice::init, crate::video_qa::init, crate::projects::init,
-        crate::ads::init, crate::websites::init, crate::queue::init, crate::agents::init,
+        crate::ads::init, crate::websites::init, crate::queue::init, crate::agents::init, crate::storage::init,
     ];
     features.into_iter().try_for_each(|init| init(db))
 }

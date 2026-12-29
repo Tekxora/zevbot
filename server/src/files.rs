@@ -57,7 +57,7 @@ pub const ATTACHED: &str = "Attached workspace files:";
 
 /// Content type and disposition: raster images may be shown inline for previews; everything
 /// else, including SVG, is only ever downloaded.
-fn served_as(name: &str, inline: bool) -> (&'static str, &'static str) {
+pub(crate) fn served_as(name: &str, inline: bool) -> (&'static str, &'static str) {
     match crate::vision::media_type(name)
         .or_else(|| playable_type(name))
         .or_else(|| viewable_type(name))
@@ -117,11 +117,13 @@ async fn store(app: &AppState, bot: &str, direction: &str, name: &str, temporary
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|_| bad("Could not store file"))?;
-    if tokio::fs::rename(temporary, directory.join(name)).await.is_err() {
+    let final_path = directory.join(name);
+    if tokio::fs::rename(temporary, &final_path).await.is_err() {
         let _ = tokio::fs::remove_dir_all(&directory).await;
         let _ = tokio::fs::remove_file(temporary).await;
         return Err(bad("Could not store file"));
     }
+    crate::storage::notify_library_saved(app, bot, direction, &id, name, final_path);
     Ok(Json(json!({
         "id": id, "direction": direction, "name": name, "bytes": bytes,
         "path": format!(".zev-files/{bot}/{direction}/{id}/{name}")
@@ -295,10 +297,15 @@ pub async fn remove(
         return Err(not_found("File"));
     }
     let dir = folder(&app, &bot).join(&direction).join(&id);
-    if stored_file(&dir).await.is_none() {
+    let has_local = stored_file(&dir).await.is_some();
+    let has_remote = crate::storage::find_library_object(&app.db.conn(), &bot, &direction, &id).is_some();
+    if !has_local && !has_remote {
         return Err(not_found("File"));
     }
-    tokio::fs::remove_dir_all(&dir).await.map_err(|_| bad("Could not delete file"))?;
+    if has_local {
+        tokio::fs::remove_dir_all(&dir).await.map_err(|_| bad("Could not delete file"))?;
+    }
+    crate::storage::notify_library_deleted(&app, &bot, &direction, &id).await;
     app.send(json!({"type": "library", "botId": bot}));
     Ok(Json(json!({ "deleted": true })))
 }
@@ -369,6 +376,7 @@ pub fn post_in_chat(app: &AppState, bot: &str, note: &str, library_path: &str) {
 pub async fn list(State(app): State<AppState>, Path(bot): Path<String>) -> Res {
     need_bot(&app, &bot)?;
     let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for direction in ["sent", "received"] {
         let Ok(mut entries) = tokio::fs::read_dir(folder(&app, &bot).join(direction)).await else {
             continue;
@@ -378,7 +386,19 @@ pub async fn list(State(app): State<AppState>, Path(bot): Path<String>) -> Res {
                 continue;
             };
             let id = entry.file_name().to_string_lossy().into_owned();
+            seen.insert((direction.to_string(), id.clone()));
             files.push(json!({"direction":direction,"id":id,"name":name,"bytes":bytes}));
+        }
+    }
+    for obj in crate::storage::list_library_objects(&app.db.conn(), &bot) {
+        if let Some(rest) = obj.local_key.strip_prefix(&format!("library/{bot}/")) {
+            let mut parts = rest.splitn(3, '/');
+            if let (Some(direction), Some(id), Some(name)) = (parts.next(), parts.next(), parts.next())
+                && !seen.contains(&(direction.to_string(), id.to_string()))
+            {
+                seen.insert((direction.to_string(), id.to_string()));
+                files.push(json!({"direction":direction,"id":id,"name":name,"bytes":obj.size_bytes,"remote":true}));
+            }
         }
     }
     files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -408,7 +428,7 @@ async fn stored_file(dir: &FsPath) -> Option<(String, PathBuf, u64)> {
 
 /// The byte range a `Range: bytes=a-b` header asks for, within a file of `len` bytes.
 /// None: the whole file. Err: a range the file cannot satisfy.
-fn byte_range(headers: &HeaderMap, len: u64) -> Result<Option<(u64, u64)>, ()> {
+pub(crate) fn byte_range(headers: &HeaderMap, len: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
         return Ok(None);
     };
@@ -477,14 +497,23 @@ pub async fn download(
     if !matches!(direction.as_str(), "sent" | "received") || !hex_id(&id) {
         return Err(not_found("File"));
     }
-    let (name, path, len) = stored_file(&folder(&app, &bot).join(direction).join(id))
-        .await
-        .ok_or_else(|| not_found("File"))?;
-    if view.poster {
-        return crate::poster::serve(&app, &path, headers).await;
+    if let Some((name, path, len)) = stored_file(&folder(&app, &bot).join(&direction).join(&id)).await {
+        let lk = crate::storage::library_key(&bot, &direction, &id, &name);
+        crate::storage::touch_accessed(&app.db.conn(), &lk);
+        if view.poster {
+            return crate::poster::serve(&app, &path, headers).await;
+        }
+        let file = tokio::fs::File::open(path).await.map_err(|_| not_found("File"))?;
+        return serve_file(file, name, len, view.inline, headers).await;
     }
-    let file = tokio::fs::File::open(path).await.map_err(|_| not_found("File"))?;
-    serve_file(file, name, len, view.inline, headers).await
+    let obj = crate::storage::find_library_object(&app.db.conn(), &bot, &direction, &id)
+        .ok_or_else(|| not_found("File"))?;
+    let name = obj.local_key.rsplit('/').next().unwrap_or("file").to_string();
+    if view.poster {
+        let restored = crate::storage::ensure_local(&app, &obj.local_key).await.map_err(|_| not_found("File"))?;
+        return crate::poster::serve(&app, &restored, headers).await;
+    }
+    crate::storage::serve_remote(&app, &obj, &name, view.inline, headers).await
 }
 
 const BROWSER_FOLDERS: [&str; 2] = ["downloads", "screenshots"];
@@ -493,7 +522,8 @@ pub async fn browser_files(State(app): State<AppState>, Path(bot): Path<String>,
     crate::owner_request(&headers)?;
     need_bot(&app, &bot)?;
     let mut files = Vec::new();
-    if let Ok(root) = cap_std::fs::Dir::open_ambient_dir(app.cfg.data_dir.join("outputs").join(bot), cap_std::ambient_authority()) {
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(root) = cap_std::fs::Dir::open_ambient_dir(app.cfg.data_dir.join("outputs").join(&bot), cap_std::ambient_authority()) {
         for kind in BROWSER_FOLDERS {
             if !root.symlink_metadata(kind).is_ok_and(|m| m.is_dir()) { continue; }
             let Ok(entries) = root.read_dir(kind) else { continue };
@@ -502,8 +532,21 @@ pub async fn browser_files(State(app): State<AppState>, Path(bot): Path<String>,
                 if name.starts_with('.') { continue; }
                 if let Ok(m) = root.symlink_metadata(FsPath::new(kind).join(&name)) && m.is_file() {
                     let at = m.modified().ok().and_then(|t| t.into_std().duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs()).unwrap_or(0);
+                    seen.insert((kind.to_string(), name.clone()));
                     files.push(json!({"kind":kind,"name":name,"size":m.len(),"at":at}));
                 }
+            }
+        }
+    }
+    for kind in BROWSER_FOLDERS {
+        let prefix = format!("outputs/{bot}/{kind}/");
+        for obj in crate::storage::list_browser_output_objects(&app.db.conn(), &bot, kind) {
+            if let Some(name) = obj.local_key.strip_prefix(&prefix)
+                && !name.contains('/')
+                && !seen.contains(&(kind.to_string(), name.to_string()))
+            {
+                seen.insert((kind.to_string(), name.to_string()));
+                files.push(json!({"kind":kind,"name":name,"size":obj.size_bytes,"at":obj.uploaded_at.max(0),"remote":true}));
             }
         }
     }
@@ -517,8 +560,14 @@ pub async fn browser_download(State(app): State<AppState>, Path((bot, kind, name
     if !BROWSER_FOLDERS.contains(&kind.as_str()) || name.starts_with('.') || name.contains('/') {
         return Err(not_found("File"));
     }
-    let (file, len) = crate::broker_files::open_named(&app, &bot, &format!("{kind}/{name}"), true).map_err(|_| not_found("File"))?;
-    serve_file(tokio::fs::File::from_std(file), name, len, false, headers).await
+    let rel = format!("{kind}/{name}");
+    if let Ok((file, len)) = crate::broker_files::open_named(&app, &bot, &rel, true) {
+        crate::storage::touch_accessed(&app.db.conn(), &crate::storage::output_key(&bot, &rel));
+        return serve_file(tokio::fs::File::from_std(file), name, len, false, headers).await;
+    }
+    let obj = crate::storage::get_object(&app.db.conn(), &crate::storage::output_key(&bot, &rel))
+        .ok_or_else(|| not_found("File"))?;
+    crate::storage::serve_remote(&app, &obj, &name, false, headers).await
 }
 
 /// Streams a file with HTTP Range / 206 Partial Content support (never buffers the whole file in RAM).

@@ -1385,7 +1385,8 @@ $("settings").addEventListener("click", event => {
 });
 function settingsTab(tab) {
   setSectionsOpen(false);
-  $("settings-title").textContent = { general: "General", security: "Account & security", usage: "Usage", provider: "AI connections", integrations: "APIs & Integrations", websites: "Websites", media: "Media generation", gpu: "Video rendering", permissions: "Permissions", vault: "Vault" }[tab];
+  $("settings-title").textContent = { general: "General", security: "Account & security", usage: "Usage", provider: "AI connections", storage: "Storage", integrations: "APIs & Integrations", websites: "Websites", media: "Media generation", gpu: "Video rendering", permissions: "Permissions", vault: "Vault" }[tab];
+  $("storage-panel").hidden = tab !== "storage";
   $("integrations-panel").hidden = tab !== "integrations";
   $("websites-panel").hidden = tab !== "websites";
   $("media-panel").hidden = tab !== "media";
@@ -1404,6 +1405,7 @@ function settingsTab(tab) {
   if (tab === "security") loadAccount();
   if (tab === "provider") loadProvider();
   if (tab === "vault") loadVault();
+  if (tab === "storage") loadStorage();
   if (tab === "integrations") loadIntegrations();
   if (tab === "websites") loadWebsites();
   if (tab === "media") loadMedia();
@@ -2184,6 +2186,8 @@ document.addEventListener("click", (event) => {
   const disclosure = option.closest("details");
   disclosure.open = false;
   disclosure.querySelector("summary").focus();
+  if (name === "storage-provider") { storageDraft.provider = value; renderStoragePanel(); }
+  if (name === "storage-evict") { storageDraft.evictionEnabled = value === "on"; renderStoragePanel(); }
   if (name === "file-permission") savePermission({ fileSharing: value });
   if (name === "replace-permission") savePermission({ fileReplace: value });
   if (name === "delete-permission") savePermission({ fileDelete: value });
@@ -5637,3 +5641,241 @@ document.addEventListener("submit", async (event) => {
     else if (e.key === "/" && !typing && !document.querySelector("dialog[open]")) { e.preventDefault(); open(); }
   });
 })();
+
+// ---- External Object Storage Settings (Backblaze B2 & Wasabi) ----
+let storageState = null;
+let storageDraft = { provider: "local", keyId: "", secretKey: "", bucket: "", region: "", endpoint: "", prefix: "", evictionEnabled: false, evictAfterDays: 14, localCacheMaxGb: 10 };
+let storagePollTimer = null;
+
+function fmtStorageBytes(n) {
+  const v = Number(n || 0);
+  if (v >= 1073741824) return (v / 1073741824).toFixed(2) + " GB";
+  if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
+  if (v >= 1024) return (v / 1024).toFixed(0) + " KB";
+  return v + " B";
+}
+
+function captureStorageInputs() {
+  const g = (id) => { const el = $(id); return el ? el.value : undefined; };
+  if (g("st-key-id") !== undefined) storageDraft.keyId = g("st-key-id").trim();
+  if (g("st-secret") !== undefined) storageDraft.secretKey = g("st-secret");
+  if (g("st-bucket") !== undefined) storageDraft.bucket = g("st-bucket").trim();
+  if (g("st-region") !== undefined) storageDraft.region = g("st-region").trim();
+  if (g("st-endpoint") !== undefined) storageDraft.endpoint = g("st-endpoint").trim();
+  if (g("st-prefix") !== undefined) storageDraft.prefix = g("st-prefix").trim();
+  if (g("st-evict-days") !== undefined) storageDraft.evictAfterDays = Math.max(0, parseInt(g("st-evict-days"), 10) || 0);
+  if (g("st-cache-gb") !== undefined) storageDraft.localCacheMaxGb = Math.max(0, parseFloat(g("st-cache-gb")) || 0);
+}
+
+async function loadStorage(silent = false) {
+  const st = $("storage-status");
+  if (!silent && st) st.textContent = "";
+  try {
+    const data = await api("GET", "/api/settings/storage");
+    const firstLoad = !storageState;
+    storageState = data;
+    if (firstLoad || !silent) {
+      storageDraft = {
+        provider: data.provider || "local",
+        keyId: data.keyId || "",
+        secretKey: "",
+        bucket: data.bucket || "",
+        region: data.region || "",
+        endpoint: data.endpoint || "",
+        prefix: data.prefix || "",
+        evictionEnabled: !!data.evictionEnabled,
+        evictAfterDays: data.evictAfterDays ?? 14,
+        localCacheMaxGb: data.localCacheMaxGb ?? 10,
+      };
+    }
+    renderStoragePanel();
+    if (data.job && data.job.state === "running") {
+      clearTimeout(storagePollTimer);
+      storagePollTimer = setTimeout(() => {
+        if (!$("storage-panel").hidden) loadStorage(true);
+      }, 1500);
+    } else {
+      clearTimeout(storagePollTimer);
+    }
+  } catch (error) {
+    if (st) st.textContent = error.message;
+  }
+}
+
+function renderStoragePanel() {
+  const body = $("storage-body");
+  if (!body || !storageState) return;
+  const p = storageDraft.provider || "local";
+  const isRemote = p === "backblaze" || p === "wasabi";
+  const u = storageState.usage || {};
+  const job = storageState.job || { state: "idle" };
+  const regionPh = p === "backblaze" ? "us-west-004" : "us-east-1";
+  const epPh = p === "backblaze"
+    ? (storageDraft.region ? `Auto: https://s3.${storageDraft.region}.backblazeb2.com` : "Auto from region")
+    : (storageDraft.region ? `Auto: https://s3.${storageDraft.region}.wasabisys.com` : "Auto from region");
+  const secretPh = storageState.secretConfigured ? `Saved (${storageState.secretHint || "••••"})` : "Enter secret key";
+  const lastSync = storageState.lastSyncAt ? new Date(storageState.lastSyncAt * 1000).toLocaleString() : "Never";
+
+  let html = `
+    <h3 class="settings-group">Object storage</h3>
+    <div class="settings-card">
+      <div class="settings-field">
+        <span title="Store attachments, recordings, and bot outputs locally or in Backblaze B2 / Wasabi">Provider</span>
+        <div>${picker("Storage provider", [
+          { id: "local", label: "Local server" },
+          { id: "backblaze", label: "Backblaze B2" },
+          { id: "wasabi", label: "Wasabi" },
+        ], p, "storage-provider")}</div>
+      </div>
+    </div>`;
+
+  if (isRemote) {
+    html += `
+    <h3 class="settings-group">${p === "backblaze" ? "Backblaze B2" : "Wasabi"} credentials</h3>
+    <div class="settings-card">
+      <div class="settings-field">
+        <span title="S3-compatible Application Key ID or Access Key ID">Access Key ID</span>
+        <input id="st-key-id" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.keyId)}" placeholder="${p === "backblaze" ? "004a1b2c3d..." : "AKIA..."}" />
+      </div>
+      <div class="settings-field">
+        <span title="Stored encrypted at rest (AES-256-GCM) and never returned">Secret Key</span>
+        <input id="st-secret" class="storage-input" type="password" autocomplete="new-password" value="${esc(storageDraft.secretKey)}" placeholder="${esc(secretPh)}" />
+      </div>
+      <div class="settings-field">
+        <span title="Target S3 bucket name (3–63 lowercase letters, numbers, hyphens, dots)">Bucket</span>
+        <input id="st-bucket" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.bucket)}" placeholder="my-zevbot-bucket" />
+      </div>
+      <div class="settings-field">
+        <span title="Bucket region; used to derive the S3 endpoint automatically">Region</span>
+        <input id="st-region" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.region)}" placeholder="${regionPh}" />
+      </div>
+      <div class="settings-field">
+        <span title="Optional custom HTTPS S3 endpoint (leave blank to auto-derive from region)">Endpoint</span>
+        <input id="st-endpoint" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.endpoint)}" placeholder="${esc(epPh)}" />
+      </div>
+      <div class="settings-field">
+        <span title="Optional folder prefix inside the bucket">Prefix</span>
+        <input id="st-prefix" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.prefix)}" placeholder="zevbot (optional)" />
+      </div>
+    </div>
+
+    <h3 class="settings-group">Local cache &amp; offload</h3>
+    <div class="settings-card">
+      <div class="settings-field">
+        <span title="Off by default. When enabled, removes local copies only after checksum &amp; remote verification">Auto-evict local copies</span>
+        <div>${picker("Auto-evict", [
+          { id: "off", label: "Off (keep local)" },
+          { id: "on", label: "On (offload old files)" },
+        ], storageDraft.evictionEnabled ? "on" : "off", "storage-evict")}</div>
+      </div>`;
+    if (storageDraft.evictionEnabled) {
+      html += `
+      <div class="settings-field">
+        <span title="Evict synced local files not accessed for this many days (0 = disable age rule)">Evict after (days)</span>
+        <input id="st-evict-days" class="storage-input num" type="number" min="0" max="3650" value="${esc(String(storageDraft.evictAfterDays))}" />
+      </div>
+      <div class="settings-field">
+        <span title="Keep local synced cache under this size in GB (0 = unlimited)">Local cache max (GB)</span>
+        <input id="st-cache-gb" class="storage-input num" type="number" min="0" step="0.5" value="${esc(String(storageDraft.localCacheMaxGb))}" />
+      </div>`;
+    }
+    html += `</div>`;
+  }
+
+  html += `
+    <div class="storage-actions">
+      ${isRemote ? '<button type="button" class="nb-btn" id="st-test-btn">Test connection</button>' : ""}
+      <button type="button" class="nb-btn primary" id="st-save-btn">Save</button>
+      <span id="st-probe-badge"></span>
+    </div>`;
+
+  html += `
+    <h3 class="settings-group">Usage &amp; sync</h3>
+    <div class="storage-stats">
+      <div class="storage-stat"><small>Synced in bucket</small><b>${u.syncedCount || 0} files · ${fmtStorageBytes(u.remoteBytes)}</b></div>
+      <div class="storage-stat"><small>Local cache</small><b>${u.localCachedCount || 0} files · ${fmtStorageBytes(u.localCachedBytes)}</b></div>
+      <div class="storage-stat"><small>Remote only (offloaded)</small><b>${u.remoteOnlyCount || 0} files · ${fmtStorageBytes(u.remoteOnlyBytes)}</b></div>
+      <div class="storage-stat"><small>Last sync</small><b>${esc(lastSync)}</b></div>
+    </div>`;
+
+  if (storageState.lastError) {
+    html += `<div style="margin-top:10px"><span class="storage-badge err" title="${esc(storageState.lastError)}">Sync error: ${esc(storageState.lastError.slice(0, 90))}</span></div>`;
+  }
+
+  if (job.state === "running" || job.state === "completed" || job.state === "failed" || job.state === "cancelled") {
+    const pct = job.scanned > 0 ? Math.min(100, Math.round(((job.processed + job.skipped + job.failed) / job.scanned) * 100)) : 0;
+    const label = job.kind === "recall" ? "Restoring to server" : "Migrating to bucket";
+    html += `
+    <div class="storage-progress">
+      <div class="row">
+        <b>${label}: ${esc(job.state)}</b>
+        <span>${job.processed || 0} moved · ${job.skipped || 0} skipped · ${job.failed || 0} failed</span>
+      </div>
+      <progress max="100" value="${pct}"></progress>
+      <div class="row">
+        <span>${fmtStorageBytes(job.bytesTransferred)} / ${fmtStorageBytes(job.totalBytes)}</span>
+        ${job.state === "running" ? '<button type="button" class="nb-btn" id="st-cancel-btn">Cancel</button>' : ""}
+      </div>
+    </div>`;
+  }
+
+  if (storageState.provider && storageState.provider !== "local") {
+    html += `
+    <div class="storage-actions">
+      <button type="button" class="nb-btn" id="st-migrate-btn" ${job.state === "running" ? "disabled" : ""}>Migrate existing files</button>
+      ${(u.remoteOnlyCount || 0) > 0 ? `<button type="button" class="nb-btn" id="st-recall-btn" ${job.state === "running" ? "disabled" : ""}>Restore all to server</button>` : ""}
+      ${storageState.evictionEnabled ? `<button type="button" class="nb-btn" id="st-evict-btn" ${job.state === "running" ? "disabled" : ""}>Run eviction now</button>` : ""}
+    </div>`;
+  }
+
+  body.innerHTML = html;
+
+  const wire = (id, fn) => { const el = $(id); if (el) el.addEventListener("click", fn); };
+  wire("st-test-btn", async () => {
+    captureStorageInputs();
+    const btn = $("st-test-btn"); const badge = $("st-probe-badge"); const st = $("storage-status");
+    btn.disabled = true; badge.innerHTML = ""; st.textContent = "Running write/read/delete probe…";
+    try {
+      const r = await api("POST", "/api/settings/storage/test", storageDraft);
+      badge.innerHTML = `<span class="storage-badge ok">Connected · ${r.latencyMs ?? 0} ms</span>`;
+      st.textContent = `Verified write, read, and delete on ${r.bucket} (${r.region}).`;
+    } catch (e) {
+      badge.innerHTML = '<span class="storage-badge err">Failed</span>';
+      st.textContent = e.message;
+    } finally { btn.disabled = false; }
+  });
+  wire("st-save-btn", async () => {
+    captureStorageInputs();
+    const btn = $("st-save-btn"); const st = $("storage-status");
+    btn.disabled = true; st.textContent = storageDraft.provider === "local" ? "Saving…" : "Validating & testing connection…";
+    try {
+      storageState = await api("PUT", "/api/settings/storage", storageDraft);
+      storageDraft.secretKey = "";
+      renderStoragePanel();
+      st.textContent = "Storage settings saved.";
+    } catch (e) {
+      st.textContent = e.message;
+    } finally { btn.disabled = false; }
+  });
+  wire("st-migrate-btn", async () => {
+    const st = $("storage-status"); st.textContent = "Starting background migration…";
+    try { await api("POST", "/api/settings/storage/migrate"); await loadStorage(true); }
+    catch (e) { st.textContent = e.message; }
+  });
+  wire("st-recall-btn", async () => {
+    const st = $("storage-status"); st.textContent = "Starting restore to server…";
+    try { await api("POST", "/api/settings/storage/recall"); await loadStorage(true); }
+    catch (e) { st.textContent = e.message; }
+  });
+  wire("st-evict-btn", async () => {
+    const st = $("storage-status"); st.textContent = "Running eviction pass…";
+    try {
+      const r = await api("POST", "/api/settings/storage/evict", { dryRun: false });
+      st.textContent = `Evicted ${r.evictedCount} file(s) (${fmtStorageBytes(r.evictedBytes)}).`;
+      await loadStorage(true);
+    } catch (e) { st.textContent = e.message; }
+  });
+  wire("st-cancel-btn", async () => {
+    try { await api("POST", "/api/settings/storage/cancel"); await loadStorage(true); } catch (_) {}
+  });
+}

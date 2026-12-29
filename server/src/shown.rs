@@ -194,11 +194,17 @@ pub fn dress(app: &App, mut m: Message) -> Message {
             let name = label(path);
             let (rel, scratch) = split(path);
             let full = crate::broker_files::resolve_named(app, &author, rel, scratch).ok()?;
-            let meta = std::fs::symlink_metadata(&full).ok().filter(|f| f.is_file())?;
+            let bytes = if let Some(meta) = std::fs::symlink_metadata(&full).ok().filter(|f| f.is_file()) {
+                meta.len()
+            } else if scratch {
+                crate::storage::get_object(&app.db.conn(), &crate::storage::output_key(&author, rel))?.size_bytes
+            } else {
+                return None;
+            };
             if sent.iter().any(|x| x.id != m.id && x.text.contains(crate::files::ATTACHED) && x.text.contains(&format!("/{name}\""))) {
                 return None;
             }
-            Some(json!({"name": name, "bytes": meta.len(), "url": format!("/api/messages/{}/files/{n}", m.id)}))
+            Some(json!({"name": name, "bytes": bytes, "url": format!("/api/messages/{}/files/{n}", m.id)}))
         })
         .collect();
     if words != m.text || !files.is_empty() {
@@ -213,12 +219,29 @@ pub async fn file(State(app): State<AppState>, Path((id, n)): Path<(i64, usize)>
     let author = author(&m).ok_or_else(|| not_found("File"))?;
     let path = *named(&m.text).get(n).ok_or_else(|| not_found("File"))?;
     let (rel, scratch) = split(path);
-    let (file, len) = crate::broker_files::open_named(&app, author, rel, scratch).map_err(|_| not_found("File"))?;
-    if view.poster {
-        let full = crate::broker_files::resolve_named(&app, author, rel, scratch).map_err(|_| not_found("File"))?;
-        return crate::poster::serve(&app, &full, headers).await;
+    if let Ok((file, len)) = crate::broker_files::open_named(&app, author, rel, scratch) {
+        if scratch {
+            crate::storage::touch_accessed(&app.db.conn(), &crate::storage::output_key(author, rel));
+        }
+        if view.poster {
+            let full = crate::broker_files::resolve_named(&app, author, rel, scratch).map_err(|_| not_found("File"))?;
+            return crate::poster::serve(&app, &full, headers).await;
+        }
+        return crate::files::serve_file(tokio::fs::File::from_std(file), label(path).to_string(), len, view.inline, headers).await;
     }
-    crate::files::serve_file(tokio::fs::File::from_std(file), label(path).to_string(), len, view.inline, headers).await
+    let remote_obj = if scratch {
+        crate::storage::get_object(&app.db.conn(), &crate::storage::output_key(author, rel))
+    } else {
+        None
+    };
+    if let Some(obj) = remote_obj {
+        if view.poster {
+            let restored = crate::storage::ensure_local(&app, &obj.local_key).await.map_err(|_| not_found("File"))?;
+            return crate::poster::serve(&app, &restored, headers).await;
+        }
+        return crate::storage::serve_remote(&app, &obj, label(path), view.inline, headers).await;
+    }
+    Err(not_found("File"))
 }
 
 #[cfg(test)]

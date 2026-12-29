@@ -18,7 +18,7 @@ import 'details.dart';
 import 'dialogs.dart' show ColabDetail;
 import 'list.dart' show MeAvatar;
 
-const settingsTitles = {'general': 'General', 'security': 'Account & security', 'usage': 'Usage', 'provider': 'AI connections', 'integrations': 'APIs & Integrations', 'websites': 'Websites', 'media': 'Media generation', 'gpu': 'Video rendering', 'permissions': 'Permissions', 'computer': 'Computer Control', 'vault': 'Vault', 'about': 'About ZevBot'};
+const settingsTitles = {'general': 'General', 'security': 'Account & security', 'usage': 'Usage', 'provider': 'AI connections', 'storage': 'Storage', 'integrations': 'APIs & Integrations', 'websites': 'Websites', 'media': 'Media generation', 'gpu': 'Video rendering', 'permissions': 'Permissions', 'computer': 'Computer Control', 'vault': 'Vault', 'about': 'About ZevBot'};
 
 const permissionChoices = [('ask', 'Always ask'), ('allow', 'Always allow'), ('deny', 'Always deny')];
 
@@ -38,7 +38,7 @@ const _settingsIcons = <String, String>{
   'security': ZIcons.lock,
   'usage': ZIcons.usage,
   'provider': ZIcons.chip,
-  'integrations': ZIcons.apps,
+  'storage': ZIcons.usage, 'integrations': ZIcons.apps,
   'websites': ZIcons.websitesNav,
   'media': ZIcons.image,
   'gpu': ZIcons.video,
@@ -125,7 +125,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String tab = widget.restricted ? 'security' : widget.tab;
   Store get s => widget.store;
 
-  List<String> get tabs => ['general', 'security', if (s.showsUsage) 'usage', 'provider', 'integrations', 'websites', 'media', 'gpu', 'permissions', 'computer', 'vault', 'about'];
+  List<String> get tabs => ['general', 'security', if (s.showsUsage) 'usage', 'provider', 'storage', 'integrations', 'websites', 'media', 'gpu', 'permissions', 'computer', 'vault', 'about'];
 
   @override
   Widget build(BuildContext context) {
@@ -136,6 +136,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'security' => _Security(store: s, onReload: widget.onReload, onLoggedOut: widget.onLoggedOut),
       'usage' => _Usage(store: s),
       'provider' => _Provider(store: s),
+      'storage' => _Storage(store: s),
       'integrations' => _Integrations(store: s),
       'websites' => _Websites(store: s),
       'media' => _Media(store: s),
@@ -2565,6 +2566,245 @@ class _SettingsModalNavItemState extends State<_SettingsModalNavItem> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _Storage extends StatefulWidget {
+  const _Storage({required this.store});
+  final Store store;
+  @override
+  State<_Storage> createState() => _StorageState();
+}
+
+class _StorageState extends State<_Storage> {
+  Map<String, dynamic>? _data;
+  bool _loading = true;
+  bool _busy = false;
+  String _status = '';
+  String _provider = 'local';
+  bool _eviction = false;
+  Timer? _poll;
+
+  final _keyId = TextEditingController();
+  final _secret = TextEditingController();
+  final _bucket = TextEditingController();
+  final _region = TextEditingController();
+  final _endpoint = TextEditingController();
+  final _prefix = TextEditingController();
+  final _evictDays = TextEditingController(text: '14');
+  final _cacheGb = TextEditingController(text: '10');
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    for (final c in [_keyId, _secret, _bucket, _region, _endpoint, _prefix, _evictDays, _cacheGb]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  String _fmtBytes(num n) {
+    final v = n.toDouble();
+    if (v >= 1073741824) return '${(v / 1073741824).toStringAsFixed(2)} GB';
+    if (v >= 1048576) return '${(v / 1048576).toStringAsFixed(1)} MB';
+    if (v >= 1024) return '${(v / 1024).toStringAsFixed(0)} KB';
+    return '${n.toInt()} B';
+  }
+
+  Map<String, dynamic> _payload() => {
+        'provider': _provider,
+        'keyId': _keyId.text.trim(),
+        'secretKey': _secret.text,
+        'bucket': _bucket.text.trim(),
+        'region': _region.text.trim(),
+        'endpoint': _endpoint.text.trim(),
+        'prefix': _prefix.text.trim(),
+        'evictionEnabled': _eviction,
+        'evictAfterDays': int.tryParse(_evictDays.text.trim()) ?? 14,
+        'localCacheMaxGb': double.tryParse(_cacheGb.text.trim()) ?? 10.0,
+      };
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) setState(() { _loading = true; _status = ''; });
+    try {
+      final d = asJson(await widget.store.call('GET', '/api/settings/storage'));
+      if (!silent || _data == null) {
+        _provider = '${d['provider'] ?? 'local'}';
+        _eviction = d['evictionEnabled'] == true;
+        _keyId.text = '${d['keyId'] ?? ''}';
+        _bucket.text = '${d['bucket'] ?? ''}';
+        _region.text = '${d['region'] ?? ''}';
+        _endpoint.text = '${d['endpoint'] ?? ''}';
+        _prefix.text = '${d['prefix'] ?? ''}';
+        _evictDays.text = '${d['evictAfterDays'] ?? 14}';
+        _cacheGb.text = '${d['localCacheMaxGb'] ?? 10}';
+      }
+      _poll?.cancel();
+      if (d['job']?['state'] == 'running') {
+        _poll = Timer(const Duration(milliseconds: 1500), () { if (mounted) _load(silent: true); });
+      }
+      if (mounted) setState(() { _data = d; _loading = false; });
+    } catch (e) {
+      if (mounted) setState(() { _status = errorText(e); _loading = false; });
+    }
+  }
+
+  Future<void> _test() async {
+    setState(() { _busy = true; _status = 'Running write/read/delete probe…'; });
+    try {
+      final r = asJson(await widget.store.call('POST', '/api/settings/storage/test', _payload()));
+      if (mounted) setState(() => _status = 'Connected (${r['latencyMs'] ?? 0} ms) — verified write, read & delete.');
+    } catch (e) {
+      if (mounted) setState(() => _status = errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() { _busy = true; _status = _provider == 'local' ? 'Saving…' : 'Validating & testing connection…'; });
+    try {
+      final d = asJson(await widget.store.call('PUT', '/api/settings/storage', _payload()));
+      _secret.clear();
+      if (mounted) setState(() { _data = d; _status = 'Storage settings saved.'; });
+    } catch (e) {
+      if (mounted) setState(() => _status = errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _action(String path, [Map<String, dynamic>? body]) async {
+    setState(() { _busy = true; _status = 'Working…'; });
+    try {
+      final r = asJson(await widget.store.call('POST', path, body ?? {}));
+      if (path.endsWith('/evict')) {
+        _status = 'Evicted ${r['evictedCount'] ?? 0} file(s) (${_fmtBytes((r['evictedBytes'] as num?) ?? 0)}).';
+      } else {
+        _status = 'Started.';
+      }
+      await _load(silent: true);
+    } catch (e) {
+      if (mounted) setState(() => _status = errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _field(String label, TextEditingController ctrl, String hint, {bool obscure = false, TextInputType? keyboard}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: ctrl,
+        obscureText: obscure,
+        keyboardType: keyboard,
+        decoration: InputDecoration(labelText: label, hintText: hint),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()));
+    final d = _data ?? {};
+    final usage = (d['usage'] as Map?) ?? {};
+    final job = (d['job'] as Map?) ?? {};
+    final isRemote = _provider == 'backblaze' || _provider == 'wasabi';
+    final savedRemote = d['provider'] != null && d['provider'] != 'local';
+    final remoteOnly = (usage['remoteOnlyCount'] as num?)?.toInt() ?? 0;
+    final jobRunning = job['state'] == 'running';
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        ZCard(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Provider'),
+                Picker(
+                  label: 'Provider',
+                  value: _provider,
+                  options: const [('local', 'Local server'), ('backblaze', 'Backblaze B2'), ('wasabi', 'Wasabi')],
+                  onChanged: (v) => setState(() => _provider = v),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (isRemote) ...[
+          const SizedBox(height: 14),
+          _field('Access Key ID', _keyId, _provider == 'backblaze' ? '004a1b2c3d...' : 'AKIA...'),
+          _field('Secret Key', _secret, d['secretConfigured'] == true ? 'Saved (${d['secretHint'] ?? '••••'})' : 'Enter secret key', obscure: true),
+          _field('Bucket', _bucket, 'my-zevbot-bucket'),
+          _field('Region', _region, _provider == 'backblaze' ? 'us-west-004' : 'us-east-1'),
+          _field('Endpoint (optional)', _endpoint, 'Auto-derived from region'),
+          _field('Prefix (optional)', _prefix, 'zevbot'),
+          const SizedBox(height: 6),
+          ZCard(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Auto-evict local copies'),
+                  Picker(
+                    label: 'Auto-evict',
+                    value: _eviction ? 'on' : 'off',
+                    options: const [('off', 'Off (keep local)'), ('on', 'On (offload old files)')],
+                    onChanged: (v) => setState(() => _eviction = v == 'on'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (_eviction) ...[
+            const SizedBox(height: 10),
+            _field('Evict after (days)', _evictDays, '14', keyboard: TextInputType.number),
+            _field('Local cache max (GB)', _cacheGb, '10', keyboard: const TextInputType.numberWithOptions(decimal: true)),
+          ],
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            if (isRemote) OutlinedButton(onPressed: _busy ? null : _test, child: const Text('Test connection')),
+            FilledButton(onPressed: _busy ? null : _save, child: const Text('Save')),
+          ],
+        ),
+        if (_status.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_status)),
+        const SizedBox(height: 16),
+        ZCard(
+          children: [
+            ListTile(title: const Text('Synced in bucket'), trailing: Text('${usage['syncedCount'] ?? 0} · ${_fmtBytes((usage['remoteBytes'] as num?) ?? 0)}')),
+            ListTile(title: const Text('Local cache'), trailing: Text('${usage['localCachedCount'] ?? 0} · ${_fmtBytes((usage['localCachedBytes'] as num?) ?? 0)}')),
+            ListTile(title: const Text('Remote only'), trailing: Text('$remoteOnly · ${_fmtBytes((usage['remoteOnlyBytes'] as num?) ?? 0)}')),
+          ],
+        ),
+        if (savedRemote) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              OutlinedButton(onPressed: _busy || jobRunning ? null : () => _action('/api/settings/storage/migrate'), child: const Text('Migrate existing files')),
+              if (remoteOnly > 0) OutlinedButton(onPressed: _busy || jobRunning ? null : () => _action('/api/settings/storage/recall'), child: const Text('Restore all to server')),
+              if (d['evictionEnabled'] == true) OutlinedButton(onPressed: _busy || jobRunning ? null : () => _action('/api/settings/storage/evict', {'dryRun': false}), child: const Text('Run eviction now')),
+              if (jobRunning) OutlinedButton(onPressed: () => _action('/api/settings/storage/cancel'), child: const Text('Cancel')),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }

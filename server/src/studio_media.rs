@@ -51,7 +51,7 @@ pub fn youtube_id(url: &str) -> Option<&str> {
 pub fn dress(app: &App, area: &str, item: &mut Value) {
     let source = item[if area == "videos" { "sourceUrlOrPath" } else { "outputPath" }].as_str().unwrap_or("").to_string();
     let link = [item["youtubeUrl"].as_str().unwrap_or(""), source.as_str()].into_iter().find(|u| u.starts_with("https://")).map(String::from);
-    let there = file(app, &source, item["botId"].as_str()).is_some();
+    let there = file(app, &source, item["botId"].as_str()).is_some() || remote_object(app, &source, item["botId"].as_str()).is_some();
     let base = format!("/api/content/{area}/{}", item["id"].as_str().unwrap_or(""));
     // Changes with the file, so a browser never keeps an old picture.
     let version = item["updatedAt"].as_i64().unwrap_or(0);
@@ -71,18 +71,39 @@ fn row(app: &App, area: &str, id: &str) -> Res<(String, Option<String>, String)>
 }
 
 /// `GET /api/content/{videos|reels}/{id}/play`
+fn remote_object(app: &App, source: &str, bot: Option<&str>) -> Option<crate::storage::TrackedObject> {
+    let source = source.trim();
+    if let Some(rest) = source.strip_prefix("media/reels/") {
+        if !rest.contains('/') {
+            return crate::storage::get_object(&app.db.conn(), &crate::storage::studio_key("reels", rest));
+        }
+    }
+    if let Some(rest) = source.strip_prefix("/outputs/") {
+        let others = app.db.bots();
+        return bot
+            .into_iter()
+            .chain(others.iter().map(|b| b.id.as_str()))
+            .find_map(|id| crate::storage::get_object(&app.db.conn(), &crate::storage::output_key(id, rest)));
+    }
+    None
+}
+
 pub async fn play(State(app): State<Arc<App>>, UrlPath((area, id)): UrlPath<(String, String)>, headers: HeaderMap) -> Res<Response> {
     let (source, bot, _) = row(&app, &area, &id)?;
-    let path = file(&app, &source, bot.as_deref()).ok_or_else(|| not_found("Video"))?;
-    let kind = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("webm") => "video/webm",
-        Some("mov") => "video/quicktime",
-        Some("mkv") => "video/x-matroska",
-        _ => "video/mp4",
-    };
-    let opened = tokio::fs::File::open(&path).await.map_err(|_| not_found("Video"))?;
-    let len = opened.metadata().await.map_err(|_| not_found("Video"))?.len();
-    Ok(files::serve_stream(opened, len, kind, headers))
+    if let Some(path) = file(&app, &source, bot.as_deref()) {
+        let kind = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("webm") => "video/webm",
+            Some("mov") => "video/quicktime",
+            Some("mkv") => "video/x-matroska",
+            _ => "video/mp4",
+        };
+        let opened = tokio::fs::File::open(&path).await.map_err(|_| not_found("Video"))?;
+        let len = opened.metadata().await.map_err(|_| not_found("Video"))?.len();
+        return Ok(files::serve_stream(opened, len, kind, headers));
+    }
+    let obj = remote_object(&app, &source, bot.as_deref()).ok_or_else(|| not_found("Video"))?;
+    let name = obj.local_key.rsplit('/').next().unwrap_or("video.mp4").to_string();
+    crate::storage::serve_remote(&app, &obj, &name, true, headers).await
 }
 
 /// `GET /api/content/{videos|reels}/{id}/poster`
@@ -90,6 +111,11 @@ pub async fn poster(State(app): State<Arc<App>>, UrlPath((area, id)): UrlPath<(S
     let (source, bot, link) = row(&app, &area, &id)?;
     if let Some(path) = file(&app, &source, bot.as_deref()) {
         return crate::poster::serve(&app, &path, headers).await;
+    }
+    if let Some(obj) = remote_object(&app, &source, bot.as_deref())
+        && let Ok(restored) = crate::storage::ensure_local(&app, &obj.local_key).await
+    {
+        return crate::poster::serve(&app, &restored, headers).await;
     }
     let video = youtube_id(&link).or_else(|| youtube_id(&source)).ok_or_else(|| not_found("Preview"))?;
     crate::poster::youtube(&app, video, headers).await

@@ -5794,3 +5794,29 @@ html[data-theme="dark"] .lc-error-banner {
     animation: none !important;
   }
 }
+
+/* ---- External Object Storage settings ---- */
+.storage-input { width: min(260px, 54%); min-height: 36px; padding: 6px 11px; border-radius: 10px; border: 1px solid var(--line-strong); background: rgba(255,255,255,.04); color: var(--text); font-size: 14px; text-align: right; }
+.storage-input::placeholder { color: var(--text-faint); }
+.storage-input:focus { outline: none; border-color: var(--accent, #5e9cff); background: rgba(255,255,255,.07); }
+.storage-input.num { width: 110px; }
+.storage-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; align-items: center; }
+.storage-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.storage-stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md, 14px); padding: 12px 14px; }
+.storage-stat small { display: block; color: var(--text-faint); font-size: 12px; margin-bottom: 3px; }
+.storage-stat b { font-size: 16px; font-weight: 600; color: var(--text); }
+.storage-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500; }
+.storage-badge.ok { background: rgba(52, 199, 89, .15); color: #4cd964; }
+.storage-badge.err { background: rgba(255, 69, 58, .15); color: #ff6961; }
+.storage-badge.warn { background: rgba(255, 159, 10, .15); color: #ffb340; }
+.storage-progress { margin-top: 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-md, 14px); }
+.storage-progress progress { width: 100%; height: 6px; border-radius: 999px; margin: 8px 0 6px; appearance: none; background: rgba(255,255,255,.1); border: 0; }
+.storage-progress progress::-webkit-progress-bar { background: rgba(255,255,255,.1); border-radius: 999px; }
+.storage-progress progress::-webkit-progress-value { background: #5e9cff; border-radius: 999px; }
+.storage-progress .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; color: var(--text-dim); }
+#storage-status { margin-top: 10px; font-size: 13px; color: var(--text-dim); min-height: 20px; }
+@media (max-width: 600px) { .storage-input { width: 56%; } .storage-stats { grid-template-columns: 1fr; } }
+
+#storage-panel .settings-field > span:first-child { white-space: nowrap; flex-shrink: 0; }
+#storage-panel .pw-wrap, #storage-panel .password-wrap { width: min(260px, 54%); }
+#storage-panel .pw-wrap input, #storage-panel .password-wrap input { width: 100%; }

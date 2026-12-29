@@ -934,13 +934,19 @@ pub async fn media_file(
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let path = app.cfg.data_dir.join("media").join("reels").join(&file);
-    let Ok(f) = tokio::fs::File::open(&path).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Ok(meta) = f.metadata().await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    crate::files::serve_stream(f, meta.len(), ct, headers)
+    if let Ok(f) = tokio::fs::File::open(&path).await
+        && let Ok(meta) = f.metadata().await
+    {
+        crate::storage::touch_accessed(&app.db.conn(), &crate::storage::studio_key("reels", &file));
+        return crate::files::serve_stream(f, meta.len(), ct, headers);
+    }
+    let remote_obj = crate::storage::get_object(&app.db.conn(), &crate::storage::studio_key("reels", &file));
+    if let Some(obj) = remote_obj
+        && let Ok(resp) = crate::storage::serve_remote(&app, &obj, &file, true, headers).await
+    {
+        return resp;
+    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 // ---------------------------------------------------------------------------------------------

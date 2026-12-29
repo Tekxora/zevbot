@@ -58,6 +58,8 @@ mod routine_api;
 mod hostjobs;
 mod http;
 mod runner;
+mod s3;
+mod storage;
 mod sandbox;
 mod screen;
 mod security;
@@ -305,6 +307,7 @@ async fn serve() {
     colab::start(app.clone());
     limits::start(app.clone());
     about::start(app.clone());
+    storage::spawn_background(app.clone());
     let sandbox_app = app.clone();
     tokio::spawn(async move {
         loop {
@@ -411,6 +414,12 @@ pub(crate) fn api_router() -> Router<AppState> {
         .route("/preferences/provider", get(get_provider).put(set_provider))
         .route("/preferences/media", get(get_media).put(set_media))
         .route("/settings/integrations", get(integrations::get).put(integrations::save))
+        .route("/settings/storage", get(storage::get_settings).put(storage::put_settings))
+        .route("/settings/storage/test", post(storage::test_connection))
+        .route("/settings/storage/migrate", post(storage::trigger_migrate))
+        .route("/settings/storage/recall", post(storage::trigger_recall))
+        .route("/settings/storage/evict", post(storage::trigger_evict))
+        .route("/settings/storage/cancel", post(storage::cancel_job))
         .route("/routines", get(routine_api::all_routines))
         .route("/jobs", get(list_jobs).post(add_job))
         .route("/jobs/{id}/cancel", post(cancel_job))

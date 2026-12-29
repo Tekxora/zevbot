@@ -213,6 +213,7 @@
       <button type="button" data-setting="security" id="nav-security" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>Account & security</button>
       <button type="button" data-setting="usage" id="nav-usage" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Usage</button>
       <button type="button" data-setting="provider"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><rect x="7" y="7" width="10" height="10" rx="3"/></svg>AI connections</button>
+      <button type="button" data-setting="storage"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5"/><path d="M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12"/></svg>Storage</button>
       <button type="button" data-setting="integrations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>APIs &amp; Integrations</button>
       <button type="button" data-setting="websites"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg>Websites</button>
       <button type="button" data-setting="media"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></svg>Media generation</button>
@@ -248,6 +249,7 @@
         </details>
       </form>
       <div id="usage-panel" hidden aria-live="polite"></div>
+      <div id="storage-panel" hidden><div id="storage-body"></div><div id="storage-status" role="status"></div></div>
       <div id="integrations-panel" hidden><div id="integrations-body"></div><div id="integrations-status" role="status"></div></div>
       <div id="websites-panel" hidden><div id="websites-body"></div><div id="websites-status" role="status"></div></div>
       <div id="media-panel" hidden>
