@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="720" viewBox="0 0 1600 720" role="img" aria-labelledby="title desc">
+  <title id="title">ZevBot open-source self-hosted AI agents</title>
+  <desc id="desc">Hero banner for ZevBot, an open-source self-hosted AI agent platform and Grok Bot alternative, showing desktop chat, a phone live call, and a personal AI agent team with its own computer.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07110c"/>
+      <stop offset="0.5" stop-color="#0c1712"/>
+      <stop offset="1" stop-color="#102018"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4ade80"/>
+      <stop offset="1" stop-color="#16a34a"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="35%" cy="30%" r="70%">
+      <stop offset="0" stop-color="#93c5fd"/>
+      <stop offset="0.55" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#1e3a8a"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="720" fill="url(#bg)"/>
+  <circle cx="1400" cy="80" r="260" fill="#38bd78" opacity="0.16"/>
+  <circle cx="80" cy="680" r="220" fill="#2563eb" opacity="0.12"/>
+  <rect x="64" y="56" width="42" height="42" rx="12" fill="url(#mark)"/>
+  <text x="85" y="85" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="22" font-weight="700" fill="#052e16">Z</text>
+  <text x="118" y="85" font-family="Inter, Arial, sans-serif" font-size="22" font-weight="700" fill="#f4f7f4">ZevBot</text>
+  <text x="64" y="190" font-family="Inter, Arial, sans-serif" font-size="58" font-weight="700" fill="#f4f7f4">Open-source,</text>
+  <text x="64" y="256" font-family="Inter, Arial, sans-serif" font-size="58" font-weight="700" fill="#f4f7f4">self-hosted</text>
+  <text x="64" y="322" font-family="Inter, Arial, sans-serif" font-size="58" font-weight="700" fill="#86efac">AI agents</text>
+  <text x="64" y="372" font-family="Inter, Arial, sans-serif" font-size="22" fill="#c5d4c8">A personal AI agent team with memory and its own computer.</text>
+  <text x="64" y="404" font-family="Inter, Arial, sans-serif" font-size="22" fill="#c5d4c8">Write, publish, post, call, and automate from your server.</text>
+  <g font-family="Inter, Arial, sans-serif" font-size="14" font-weight="600">
+    <rect x="64" y="448" width="168" height="36" rx="18" fill="#166534"/>
+    <text x="148" y="471" text-anchor="middle" fill="#e8f5ea">Grok Bot alternative</text>
+    <rect x="244" y="448" width="150" height="36" rx="18" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="319" y="471" text-anchor="middle" fill="#e8f5ea">AI content factory</text>
+    <rect x="406" y="448" width="148" height="36" rx="18" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="480" y="471" text-anchor="middle" fill="#e8f5ea">Android + desktop</text>
+    <rect x="566" y="448" width="132" height="36" rx="18" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="632" y="471" text-anchor="middle" fill="#e8f5ea">Live voice calls</text>
+  </g>
+  <rect x="980" y="78" width="520" height="340" rx="18" fill="#111827" stroke="#ffffff" stroke-opacity="0.1"/>
+  <rect x="980" y="78" width="520" height="38" rx="18" fill="#0b1220"/>
+  <circle cx="1002" cy="97" r="4.5" fill="#334155"/>
+  <circle cx="1018" cy="97" r="4.5" fill="#334155"/>
+  <circle cx="1034" cy="97" r="4.5" fill="#334155"/>
+  <text x="1052" y="102" font-family="Inter, Arial, sans-serif" font-size="12" fill="#94a3b8">ZevBot Desktop · Writer</text>
+  <rect x="980" y="116" width="132" height="302" fill="#0f172a"/>
+  <rect x="998" y="136" width="96" height="10" rx="5" fill="#166534"/>
+  <rect x="998" y="158" width="96" height="10" rx="5" fill="#1e293b"/>
+  <rect x="998" y="180" width="96" height="10" rx="5" fill="#1e293b"/>
+  <rect x="1148" y="150" width="250" height="36" rx="14" fill="#166534"/>
+  <text x="1162" y="173" font-family="Inter, Arial, sans-serif" font-size="13" fill="#ffffff">Plan this week’s articles.</text>
+  <rect x="1168" y="200" width="300" height="52" rx="14" fill="#1f2937"/>
+  <text x="1182" y="222" font-family="Inter, Arial, sans-serif" font-size="13" fill="#d1d5db">Writer takes the articles.</text>
+  <text x="1182" y="240" font-family="Inter, Arial, sans-serif" font-size="13" fill="#d1d5db">I’ll ask before anything goes live.</text>
+  <rect x="872" y="292" width="196" height="392" rx="32" fill="#0b1220" stroke="#1f2937" stroke-width="8"/>
+  <rect x="934" y="312" width="72" height="10" rx="5" fill="#111827"/>
+  <text x="970" y="348" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="13" fill="#f4f7f4">Live call · ZevBot</text>
+  <rect x="892" y="364" width="156" height="210" rx="22" fill="#0f172a"/>
+  <circle cx="970" cy="450" r="39" fill="url(#orb)"/>
+  <text x="970" y="548" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="12" font-weight="600" fill="#dbeafe">Listening…</text>
+  <circle cx="930" cy="620" r="21" fill="#1f2937"/>
+  <circle cx="970" cy="620" r="21" fill="#dc2626"/>
+  <circle cx="1010" cy="620" r="21" fill="#1f2937"/>
+  <rect x="1188" y="640" width="292" height="36" rx="14" fill="#0f172a" stroke="#86efac" stroke-opacity="0.35"/>
+  <text x="1334" y="663" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="13" font-weight="600" fill="#dcfce7">Each bot has a screen, browser, and files</text>
+</svg>

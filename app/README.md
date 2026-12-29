@@ -1,6 +1,6 @@
 # ZevBot Android app
 
-A native Flutter app for your own ZevBot server. It talks to the server's API directly.
+A native Flutter app for your own ZevBot server. It talks to the server's API directly. The same `app/` folder also builds the native macOS and Windows apps: see [Desktop app](../DESKTOP.md).
 
 - Package names: `com.zevbot.app` for development builds and `com.zevbot.app.stable` for signed releases. If you publish your own build, change them in `android/app/build.gradle.kts` and `verify-apk.sh`.
 - First launch asks for the server address (https only) and remembers it. **Change server** on the login page changes it. Set the repository variable `ZEV_URL` to build your address in.

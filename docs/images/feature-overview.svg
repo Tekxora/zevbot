@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="805" viewBox="0 0 1600 805" role="img" aria-labelledby="title desc">
+  <title id="title">ZevBot feature overview: multi-agent platform, content factory, apps, and voice calls</title>
+  <desc id="desc">Feature grid for the self-hosted ZevBot AI agent platform, including a team of bots, each bot’s computer, Content Studio, articles, social automation, video, Android app, desktop apps, live voice calls, routines, ads, and private data.</desc>
+  <rect width="1600" height="805" fill="#f4f7f5"/>
+  <text x="46" y="62" font-family="Inter, Arial, sans-serif" font-size="36" font-weight="700" fill="#102016">What ZevBot runs on your server</text>
+  <text x="46" y="90" font-family="Inter, Arial, sans-serif" font-size="16" fill="#4b6354">Multi-agent platform, AI content automation, apps, calls, and a computer for every bot.</text>
+  <rect x="1408" y="42" width="146" height="32" rx="16" fill="#166534"/>
+  <text x="1481" y="63" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff">Self-hosted · MIT</text>
+  <g font-family="Inter, Arial, sans-serif">
+    <g transform="translate(46,118)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#16a34a"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Team of AI bots</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Writer, Video Editor, Social Manager,</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">Researcher, Inbox Assistant, and more.</text>
+    </g>
+    <g transform="translate(426,118)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#2563eb"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Own computer</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Linux screen, browser, and terminal.</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">Watch live and take over.</text>
+    </g>
+    <g transform="translate(806,118)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#7c3aed"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Content Studio</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Plan reels from long videos and keep</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">brand styles for the planner.</text>
+    </g>
+    <g transform="translate(1186,118)">
+      <rect width="368" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#ea580c"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Articles and sites</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Research, write, schedule, and publish</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">SEO articles on your websites.</text>
+    </g>
+    <g transform="translate(46,330)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#0f766e"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Social automation</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Instagram, Facebook, LinkedIn, TikTok,</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">YouTube, and X.</text>
+    </g>
+    <g transform="translate(426,330)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#be123c"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Video pipeline</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Scripts, voiceover, captions, and renders</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">on your server or Colab GPU.</text>
+    </g>
+    <g transform="translate(806,330)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#ca8a04"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Android app</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Chat, notifications, dictation, live calls,</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">and in-app updates.</text>
+    </g>
+    <g transform="translate(1186,330)">
+      <rect width="368" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#334155"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Desktop apps</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Native macOS and Windows apps,</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">floating avatar, computer control.</text>
+    </g>
+    <g transform="translate(46,542)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#2563eb"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Live voice calls</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Gemini Live calls with per-bot voices,</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">tools, and on-screen visuals.</text>
+    </g>
+    <g transform="translate(426,542)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#16a34a"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Routines</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Put work on a schedule and pause it</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">with a switch.</text>
+    </g>
+    <g transform="translate(806,542)">
+      <rect width="364" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#7c3aed"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Ads with approval</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Meta and Google results. Spend starts</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">only when you say so.</text>
+    </g>
+    <g transform="translate(1186,542)">
+      <rect width="368" height="196" rx="20" fill="#ffffff" stroke="#dbe7de"/>
+      <rect x="18" y="18" width="42" height="42" rx="12" fill="#0f766e"/>
+      <text x="18" y="92" font-size="18" font-weight="700" fill="#102016">Your data stays</text>
+      <text x="18" y="118" font-size="14" fill="#4b6354">Plain-text memory, encrypted vault,</text>
+      <text x="18" y="138" font-size="14" fill="#4b6354">optional Backblaze B2 or Wasabi.</text>
+    </g>
+  </g>
+</svg>

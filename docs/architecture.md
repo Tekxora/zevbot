@@ -10,7 +10,7 @@ ZevBot is a self-hosted home for AI teammates. It does not contain its own AI ag
 - **Computers**. Each bot works in its own sandbox with its own screen and browser ([Computer](computer.md)).
 - **`botctl`**, the command line that bots use for routines, hand-offs and asking each other.
 - **`zev-rootd`**, optional. Runs approved commands as root on the server.
-- **Apps**. A thin web app in `web/` and an Android app in `app/`.
+- **Apps**. A thin web app in `web/`, plus native Android, macOS, and Windows apps in `app/`. The desktop apps talk to a local computer-control program in `desktop-agent/`.
 
 ## Rules
 
