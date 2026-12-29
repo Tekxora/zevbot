@@ -2044,7 +2044,9 @@ class _ChatScreenState extends State<ChatScreen> {
                     // A round + on its own, then the pill field (the prototype's composer). Past one
                     // line the field grows upward and its buttons move to a row underneath.
                     Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                      crossAxisAlignment: (!_expanded && reply == null && files.isEmpty && sending.isEmpty && _voiceState == 'idle')
+                          ? CrossAxisAlignment.center
+                          : CrossAxisAlignment.end,
                       children: [
                         if (!_expanded) ...[plus, const SizedBox(width: 8)],
                         Expanded(

@@ -5,6 +5,8 @@ plugins {
 }
 
 val stableStore = System.getenv("ZEV_ANDROID_STORE")
+val customAppId = (project.findProperty("zevAppId") as String?) ?: System.getenv("ZEV_ANDROID_APP_ID")
+val customAppLabel = (project.findProperty("zevAppLabel") as String?) ?: System.getenv("ZEV_ANDROID_APP_LABEL")
 
 android {
     namespace = "com.zevbot.app"
@@ -20,8 +22,8 @@ android {
     }
 
     defaultConfig {
-        manifestPlaceholders["appLabel"] = "ZevBot"
-        applicationId = "com.zevbot.app"
+        manifestPlaceholders["appLabel"] = customAppLabel ?: "ZevBot"
+        applicationId = customAppId ?: "com.zevbot.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -48,7 +50,7 @@ android {
         release {
             if (stableStore != null) {
                 applicationIdSuffix = ".stable"
-                manifestPlaceholders["appLabel"] = "ZevBot"
+                manifestPlaceholders["appLabel"] = customAppLabel ?: "ZevBot"
                 signingConfig = signingConfigs.getByName("stable")
             } else {
                 // Local development builds cannot overwrite the stable app.

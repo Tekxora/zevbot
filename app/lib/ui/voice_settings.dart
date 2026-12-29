@@ -127,12 +127,15 @@ class _BotVoiceSettingsSectionState extends State<BotVoiceSettingsSection> {
         chunks.addAll(c);
       }
       client.close();
-      if (res.statusCode == 200 && chunks.length > 44 && mounted) {
+      final wavBytes = res.statusCode == 200
+          ? decodeVoicePreviewPayload(Uint8List.fromList(chunks))
+          : null;
+      if (wavBytes != null && wavBytes.length > 44 && mounted) {
         setState(() {
           _loadingVoiceId = null;
           _playingVoiceId = voiceId;
         });
-        await _audioChannel.invokeMethod('playWavPreview', {'bytes': Uint8List.fromList(chunks)});
+        await _audioChannel.invokeMethod('playWavPreview', {'bytes': wavBytes});
       } else if (mounted) {
         setState(() => _loadingVoiceId = null);
       }
@@ -401,4 +404,40 @@ class _BotVoiceSettingsSectionState extends State<BotVoiceSettingsSection> {
       ],
     );
   }
+}
+
+
+/// Decodes the response from `POST /api/voice/preview`, which returns JSON
+/// `{"audio_base64": "...", "mime_type": "audio/wav"}` (or raw RIFF/WAVE bytes).
+/// Returns valid RIFF/WAVE bytes, or null if the payload cannot be decoded.
+Uint8List? decodeVoicePreviewPayload(Uint8List rawBytes) {
+  if (rawBytes.length < 12) return null;
+  // Direct RIFF/WAVE payload
+  if (rawBytes[0] == 0x52 &&
+      rawBytes[1] == 0x49 &&
+      rawBytes[2] == 0x46 &&
+      rawBytes[3] == 0x46 &&
+      rawBytes[8] == 0x57 &&
+      rawBytes[9] == 0x41 &&
+      rawBytes[10] == 0x56 &&
+      rawBytes[11] == 0x45) {
+    return rawBytes;
+  }
+  try {
+    final decoded = jsonDecode(utf8.decode(rawBytes));
+    if (decoded is Map) {
+      final b64 = decoded['audio_base64'];
+      if (b64 is String && b64.isNotEmpty) {
+        final wav = base64Decode(b64);
+        if (wav.length > 44 &&
+            wav[0] == 0x52 &&
+            wav[1] == 0x49 &&
+            wav[2] == 0x46 &&
+            wav[3] == 0x46) {
+          return wav;
+        }
+      }
+    }
+  } catch (_) {}
+  return null;
 }

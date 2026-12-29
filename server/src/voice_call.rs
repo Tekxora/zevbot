@@ -315,12 +315,28 @@ fn preview_mem_cache() -> &'static Mutex<HashMap<String, (String, Vec<u8>)>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Wraps raw 24kHz 16-bit mono PCM into a standard RIFF/WAVE file buffer for direct playback.
+/// Wraps raw 16-bit mono PCM into a standard canonical 44-byte RIFF/WAVE buffer.
 pub fn pcm_to_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
-    let channels: u16 = 1;
-    let bits_per_sample: u16 = 16;
-    let byte_rate: u32 = sample_rate * u32::from(channels) * u32::from(bits_per_sample) / 8;
-    let block_align: u16 = channels * bits_per_sample / 8;
+    pcm_to_wav_with_params(pcm, sample_rate, 1, 16)
+}
+
+/// Wraps raw PCM into a canonical 44-byte RIFF/WAVE buffer (ensuring frame alignment).
+pub fn pcm_to_wav_with_params(
+    pcm: &[u8],
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u16,
+) -> Vec<u8> {
+    let channels = channels.clamp(1, 2);
+    let bits_per_sample = if bits_per_sample == 8 || bits_per_sample == 16 {
+        bits_per_sample
+    } else {
+        16
+    };
+    let block_align: u16 = channels * (bits_per_sample / 8);
+    let aligned_len = pcm.len() - (pcm.len() % usize::from(block_align));
+    let pcm = &pcm[..aligned_len];
+    let byte_rate: u32 = sample_rate * u32::from(block_align);
     let data_len = pcm.len() as u32;
     let riff_len = 36u32.saturating_add(data_len);
     let mut out = Vec::with_capacity(44 + pcm.len());
@@ -329,7 +345,7 @@ pub fn pcm_to_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
     out.extend_from_slice(&channels.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
@@ -338,6 +354,109 @@ pub fn pcm_to_wav(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     out.extend_from_slice(pcm);
+    out
+}
+
+/// Parses `rate=<N>` or `channels=<N>` parameter from a MIME type like `audio/L16;rate=24000;channels=1`.
+fn parse_mime_u32(mime: &str, key: &str) -> Option<u32> {
+    let lower = mime.to_ascii_lowercase();
+    for part in lower.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed.strip_prefix(key)
+            && let Some(val) = rest.trim().strip_prefix('=')
+            && let Ok(n) = val.trim().parse::<u32>()
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Normalizes any Gemini TTS audio payload (RIFF/WAVE with optional trailing metadata chunks,
+/// or raw `audio/L16;rate=24000` PCM) into a clean canonical 44-byte RIFF PCM WAV.
+pub fn normalize_audio_to_wav(raw: &[u8], mime: &str) -> Result<Vec<u8>, String> {
+    if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+        let mut pos = 12usize;
+        let mut sample_rate = 24_000u32;
+        let mut channels = 1u16;
+        let mut bits_per_sample = 16u16;
+        let mut audio_format = 1u16;
+        let mut data_slice: Option<&[u8]> = None;
+
+        while pos + 8 <= raw.len() {
+            let chunk_id = &raw[pos..pos + 4];
+            let chunk_size = u32::from_le_bytes([
+                raw[pos + 4],
+                raw[pos + 5],
+                raw[pos + 6],
+                raw[pos + 7],
+            ]) as usize;
+            let payload_start = pos + 8;
+            if payload_start > raw.len() {
+                break;
+            }
+            let payload_end = payload_start.saturating_add(chunk_size).min(raw.len());
+            if chunk_id == b"fmt " && payload_end - payload_start >= 16 {
+                audio_format = u16::from_le_bytes([raw[payload_start], raw[payload_start + 1]]);
+                channels = u16::from_le_bytes([raw[payload_start + 2], raw[payload_start + 3]]);
+                sample_rate = u32::from_le_bytes([
+                    raw[payload_start + 4],
+                    raw[payload_start + 5],
+                    raw[payload_start + 6],
+                    raw[payload_start + 7],
+                ]);
+                bits_per_sample = u16::from_le_bytes([raw[payload_start + 14], raw[payload_start + 15]]);
+            } else if chunk_id == b"data" {
+                data_slice = Some(&raw[payload_start..payload_end]);
+                break;
+            }
+            pos = payload_start
+                .saturating_add(chunk_size)
+                .saturating_add(chunk_size & 1);
+        }
+
+        if audio_format != 1 {
+            return Err(format!("Unsupported WAV audioFormat={audio_format}"));
+        }
+        let pcm = data_slice.ok_or_else(|| "WAV payload missing data chunk".to_string())?;
+        if pcm.len() < 2 {
+            return Err("WAV data chunk is empty".to_string());
+        }
+        return Ok(pcm_to_wav_with_params(
+            pcm,
+            sample_rate.clamp(8_000, 48_000),
+            channels,
+            bits_per_sample,
+        ));
+    }
+
+    let rate = parse_mime_u32(mime, "rate").unwrap_or(24_000).clamp(8_000, 48_000);
+    let channels = parse_mime_u32(mime, "channels").unwrap_or(1).clamp(1, 2) as u16;
+    if raw.len() < 2 {
+        return Err("Empty PCM audio payload".to_string());
+    }
+    Ok(pcm_to_wav_with_params(raw, rate, channels, 16))
+}
+
+/// Ensures streamed 16-bit PCM frames stay even-byte aligned across arbitrary chunk boundaries.
+pub fn align_pcm16_chunk(raw: &[u8], carry: &mut Option<u8>) -> Vec<u8> {
+    let total = raw.len() + usize::from(carry.is_some());
+    if total < 2 {
+        if let Some(&b) = raw.first() {
+            *carry = Some(b);
+        }
+        return Vec::new();
+    }
+    let even = total & !1usize;
+    let mut out = Vec::with_capacity(even);
+    if let Some(prev) = carry.take() {
+        out.push(prev);
+    }
+    let take = even - out.len();
+    out.extend_from_slice(&raw[..take]);
+    if take < raw.len() {
+        *carry = Some(raw[take]);
+    }
     out
 }
 
@@ -370,6 +489,7 @@ pub async fn preview(State(app): State<AppState>, Json(req): Json<PreviewRequest
     };
 
     let mut hasher = Sha256::new();
+    hasher.update(b"v2:");
     hasher.update(voice.id.as_bytes());
     hasher.update(b"|");
     hasher.update(prompt.as_bytes());
@@ -469,10 +589,12 @@ pub async fn preview(State(app): State<AppState>, Json(req): Json<PreviewRequest
             && !raw.is_empty()
         {
             let mime = inline["mimeType"].as_str().unwrap_or("audio/L16;rate=24000");
-            let wav = if mime.contains("wav") {
-                raw
-            } else {
-                pcm_to_wav(&raw, 24_000)
+            let wav = match normalize_audio_to_wav(&raw, mime) {
+                Ok(w) => w,
+                Err(e) => {
+                    last_err = format!("{model}: {e}");
+                    continue;
+                }
             };
             let _ = std::fs::create_dir_all(&cache_dir);
             let _ = std::fs::write(&cache_path, &wav);
@@ -989,6 +1111,8 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
 
     let mut window_started = Instant::now();
     let mut est_tokens_in_window: u64 = 0;
+        let mut is_speaking = false;
+        let mut pcm_out_carry: Option<u8> = None;
     const PROACTIVE_TPM_THRESHOLD: u64 = 58_000;
     let mut failovers_used: usize = 0;
 
@@ -1117,6 +1241,8 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                 }
                                 if let Some(sc) = v.get("serverContent") {
                                     if sc["interrupted"].as_bool() == Some(true) {
+                                        is_speaking = false;
+                                        pcm_out_carry = None;
                                         let _ = send_json(&mut socket, &json!({ "type": "interrupted" })).await;
                                         let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
                                     }
@@ -1149,13 +1275,19 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                     if let Some(parts) = sc["modelTurn"]["parts"].as_array() {
                                         for part in parts {
                                             if let Some(b64) = part["inlineData"]["data"].as_str()
-                                                && let Ok(pcm_out) = B64.decode(b64)
-                                                && !pcm_out.is_empty()
+                                                && let Ok(pcm_raw) = B64.decode(b64)
+                                                && !pcm_raw.is_empty()
                                             {
-                                                est_tokens_in_window += ((pcm_out.len() as u64) / 1500).max(1);
-                                                let _ = send_json(&mut socket, &json!({ "type": "state", "state": "speaking", "model": active_model })).await;
-                                                if socket.send(Message::Binary(pcm_out.into())).await.is_err() {
-                                                    return;
+                                                let pcm_out = align_pcm16_chunk(&pcm_raw, &mut pcm_out_carry);
+                                                if !pcm_out.is_empty() {
+                                                    est_tokens_in_window += ((pcm_out.len() as u64) / 1500).max(1);
+                                                    if !is_speaking {
+                                                        is_speaking = true;
+                                                        let _ = send_json(&mut socket, &json!({ "type": "state", "state": "speaking", "model": active_model })).await;
+                                                    }
+                                                    if socket.send(Message::Binary(pcm_out.into())).await.is_err() {
+                                                        return;
+                                                    }
                                                 }
                                             }
                                             if part["thought"].as_bool() != Some(true)
@@ -1171,6 +1303,8 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                         }
                                     }
                                     if sc["turnComplete"].as_bool() == Some(true) {
+                                        is_speaking = false;
+                                        pcm_out_carry = None;
                                         let _ = send_json(&mut socket, &json!({ "type": "turn_complete", "model": active_model })).await;
                                         let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
                                     }
@@ -1303,6 +1437,36 @@ mod tests {
 
         let bad: BotVoiceSettings = serde_json::from_str(r#"{"voice_name":"NonExistentVoice"}"#).unwrap();
         assert_eq!(bad.sanitized().voice_name, "Aoede");
+    }
+
+    #[test]
+    fn normalize_audio_to_wav_strips_trailing_riff_chunks_and_wraps_raw_pcm() {
+        let pcm = vec![0x10u8, 0x00, 0x20, 0x00, 0x30, 0x00, 0x40, 0x00];
+        let mut wav_with_trailing = pcm_to_wav(&pcm, 24_000);
+        wav_with_trailing.extend_from_slice(b"LIST");
+        wav_with_trailing.extend_from_slice(&4u32.to_le_bytes());
+        wav_with_trailing.extend_from_slice(b"INFO");
+
+        let clean = normalize_audio_to_wav(&wav_with_trailing, "audio/wav").unwrap();
+        assert_eq!(clean.len(), 44 + pcm.len());
+        assert_eq!(&clean[44..], &pcm[..]);
+
+        let raw_odd = vec![1u8, 2, 3, 4, 5];
+        let wrapped = normalize_audio_to_wav(&raw_odd, "audio/l16; rate=16000; channels=1").unwrap();
+        assert_eq!(wrapped.len(), 44 + 4);
+        let sr = u32::from_le_bytes([wrapped[24], wrapped[25], wrapped[26], wrapped[27]]);
+        assert_eq!(sr, 16_000);
+    }
+
+    #[test]
+    fn align_pcm16_chunk_preserves_sample_alignment_across_odd_splits() {
+        let mut carry = None;
+        let a = align_pcm16_chunk(&[1, 2, 3], &mut carry);
+        assert_eq!(a, vec![1, 2]);
+        assert_eq!(carry, Some(3));
+        let b = align_pcm16_chunk(&[4, 5, 6], &mut carry);
+        assert_eq!(b, vec![3, 4, 5, 6]);
+        assert_eq!(carry, None);
     }
 
     #[test]

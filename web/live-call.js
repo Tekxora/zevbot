@@ -455,7 +455,7 @@
     }
     call.playSources.clear();
     if (call.playCtx) {
-      call.nextPlayTime = call.playCtx.currentTime;
+      call.nextPlayTime = call.playCtx.currentTime; call.pcmCarry = null;
     }
     call.botLevel = 0;
   }
@@ -704,7 +704,7 @@
       call.playGain = call.playCtx.createGain();
       call.playGain.gain.value = call.speakerMuted ? 0 : 1;
       call.playGain.connect(call.playCtx.destination);
-      call.nextPlayTime = call.playCtx.currentTime;
+      call.nextPlayTime = call.playCtx.currentTime; call.pcmCarry = null;
     }
     if (call.playCtx.state === "suspended") {
       call.playCtx.resume().catch(() => {});
@@ -713,7 +713,21 @@
 
   function enqueuePcm24k(arrayBuffer) {
     ensurePlayContext();
-    const int16 = new Int16Array(arrayBuffer);
+    let bytes = new Uint8Array(arrayBuffer);
+    if (call.pcmCarry !== null && call.pcmCarry !== undefined) {
+      const merged = new Uint8Array(bytes.length + 1);
+      merged[0] = call.pcmCarry;
+      merged.set(bytes, 1);
+      bytes = merged;
+      call.pcmCarry = null;
+    }
+    if (bytes.length % 2 === 1) {
+      call.pcmCarry = bytes[bytes.length - 1];
+      bytes = bytes.subarray(0, bytes.length - 1);
+    }
+    if (bytes.length < 2) return;
+    const aligned = bytes.byteOffset % 2 === 0 ? bytes : bytes.slice();
+    const int16 = new Int16Array(aligned.buffer, aligned.byteOffset, aligned.byteLength / 2);
     if (!int16.length) return;
     const float32 = new Float32Array(int16.length);
     let sq = 0;
@@ -730,7 +744,7 @@
     src.buffer = buf;
     src.connect(call.playGain);
     const now = call.playCtx.currentTime;
-    const startAt = Math.max(now + 0.015, call.nextPlayTime);
+    const startAt = Math.max(now + 0.035, call.nextPlayTime);
     src.start(startAt);
     call.nextPlayTime = startAt + buf.duration;
     call.playSources.add(src);
