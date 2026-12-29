@@ -5260,6 +5260,48 @@ async fn tool(
     }
 }
 
+/// Returns the full catalog of real ZevBot tools this bot can invoke during a live voice call
+/// (its default tools plus every optional pack it can enable in chat, excluding internal-only
+/// chat-loop plumbing like plan/update/enable_tools).
+pub fn call_tool_catalog(bot: &Bot) -> Vec<Value> {
+    let mut list = tools_for(bot);
+    for pack in missing_packs_for(bot_profile(bot)) {
+        if let Some(extra) = pack_tools(pack) {
+            list.extend(extra);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in list {
+        let name = item["function"]["name"].as_str().unwrap_or("");
+        if name.is_empty()
+            || matches!(name, "plan" | "update" | "enable_tools" | "investigate")
+            || !seen.insert(name.to_string())
+        {
+            continue;
+        }
+        out.push(item);
+    }
+    out
+}
+
+/// Executes any real ZevBot tool from a live voice call using the exact same handlers,
+/// permissions, approvals, and safety guards as chat.
+pub async fn execute_tool_from_call(
+    app: &AppState,
+    bot: &Bot,
+    name: &str,
+    mut args: Value,
+) -> Result<(Value, Vec<Value>), String> {
+    if name == "server_shell" && !bot_has_server_admin(bot) {
+        return Err("This bot does not have server_shell permission.".into());
+    }
+    crate::dsml::repair_arguments(&mut args);
+    let mut images = Vec::new();
+    let res = tool(app, bot, name, args, &mut images).await?;
+    Ok((res, images))
+}
+
 #[cfg(test)]
 mod login_fill_tests {
     use super::*;

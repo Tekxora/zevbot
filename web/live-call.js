@@ -351,12 +351,12 @@
     return host;
   }
 
-  function setCallState(nextState) {
+  function setCallState(nextState, statusText) {
     call.state = nextState;
     const shell = document.querySelector("#live-call .lc-shell");
     if (shell) shell.dataset.state = nextState;
     const st = $("lc-status-text");
-    if (st) st.textContent = stateLabel(nextState);
+    if (st) st.textContent = (statusText && String(statusText).trim()) ? String(statusText).trim() : stateLabel(nextState);
   }
 
   function updateModelBadge(modelId) {
@@ -909,7 +909,7 @@
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
         enqueuePcm24k(ev.data);
-        if (call.state !== "speaking") setCallState("speaking");
+        if (call.state !== "speaking" && call.state !== "thinking") setCallState("speaking");
         return;
       }
       let msg;
@@ -923,7 +923,7 @@
           break;
         case "state":
           if (msg.model) updateModelBadge(msg.model);
-          setCallState(msg.state || "listening");
+          setCallState(msg.state || "listening", msg.status_text || "");
           break;
         case "transcript":
           updateTranscript(msg.role || "bot", msg.text || "");

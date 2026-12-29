@@ -282,7 +282,26 @@ pub struct App {
     on_behalf: Mutex<HashMap<i64, String>>,
     pub workspace_changes: Mutex<()>,
     approvals: Mutex<HashMap<i64, (Action, oneshot::Sender<bool>)>>,
+    voice_calls: Mutex<HashMap<String, usize>>,
     closing: AtomicBool,
+}
+
+pub struct VoiceCallGuard {
+    app: Arc<App>,
+    bot_id: String,
+}
+
+impl Drop for VoiceCallGuard {
+    fn drop(&mut self) {
+        let mut vc = self.app.voice_calls.lock().unwrap();
+        if let Some(count) = vc.get_mut(&self.bot_id) {
+            if *count <= 1 {
+                vc.remove(&self.bot_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 impl App {
@@ -300,9 +319,25 @@ impl App {
             asked_by: Mutex::default(),
             on_behalf: Mutex::default(),
             approvals: Mutex::default(),
+            voice_calls: Mutex::default(),
             workspace_changes: Mutex::default(),
             closing: AtomicBool::new(false),
         })
+    }
+
+    /// Marks a bot as having an active live voice call so tool approval policies
+    /// behave identically to chat while the call is connected.
+    pub fn enter_voice_call(self: &Arc<Self>, bot_id: &str) -> VoiceCallGuard {
+        let mut vc = self.voice_calls.lock().unwrap();
+        *vc.entry(bot_id.to_string()).or_insert(0) += 1;
+        VoiceCallGuard {
+            app: self.clone(),
+            bot_id: bot_id.to_string(),
+        }
+    }
+
+    pub fn voice_call_active(&self, bot_id: &str) -> bool {
+        self.voice_calls.lock().unwrap().get(bot_id).copied().unwrap_or(0) > 0
     }
 
     pub fn is_running(&self, bot_id: &str) -> bool {
@@ -380,10 +415,12 @@ impl App {
                 None => crate::agents::is_live(&lane),
             };
         }
-        crate::agents::working(bot_id) || self.state()
-            .get(bot_id)
-            .and_then(|s| s.run.as_ref())
-            .is_some_and(|r| r.abort.borrow().is_none())
+        self.voice_call_active(bot_id)
+            || crate::agents::working(bot_id)
+            || self.state()
+                .get(bot_id)
+                .and_then(|s| s.run.as_ref())
+                .is_some_and(|r| r.abort.borrow().is_none())
     }
 
     /// A run that is working, as the queue sees it.
@@ -1498,6 +1535,111 @@ impl App {
                 }
                 crate::limits::working_again(self, &bot.id, crate::owner_auth::now());
                 ("done", last)
+            }
+        }
+    }
+
+    /// Enqueues an owner instruction for a bot (e.g. from a live voice call) and waits
+    /// for the bot's reply without artificial short timeouts. If the caller drops/cancels
+    /// (for example on hang-up), the bot's run continues and its reply still lands in chat.
+    pub async fn run_message_and_wait(
+        self: &Arc<Self>,
+        bot_id: &str,
+        text: &str,
+    ) -> (i64, Option<String>) {
+        let mut rx = self.tx.subscribe();
+        let msg = self.db.add_message(bot_id, "user", text, None, false, None);
+        let msg_id = msg.id;
+        self.push_message(&msg);
+        self.enqueue(msg);
+
+        let mut saw_working = false;
+        let mut collected: Vec<String> = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+                Ok(Ok(raw)) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                        match v["type"].as_str().unwrap_or("") {
+                            "message" => {
+                                let m = &v["message"];
+                                if m["botId"].as_str() == Some(bot_id)
+                                    && m["id"].as_i64().unwrap_or(0) > msg_id
+                                    && matches!(m["role"].as_str(), Some("bot" | "quick_reply"))
+                                {
+                                    let t = m["text"].as_str().unwrap_or("").trim();
+                                    if !t.is_empty() {
+                                        collected.push(t.to_string());
+                                        // If bot is no longer running after posting a reply, we're done.
+                                        if !self.works(bot_id) {
+                                            return (msg_id, Some(collected.join("\n\n")));
+                                        }
+                                    }
+                                }
+                            }
+                            "status" => {
+                                if v["botId"].as_str() == Some(bot_id) {
+                                    let working = v["working"].as_bool().unwrap_or(false);
+                                    if working {
+                                        saw_working = true;
+                                    } else if saw_working {
+                                        if !collected.is_empty() {
+                                            return (msg_id, Some(collected.join("\n\n")));
+                                        }
+                                        // Check DB in case broadcast lagged
+                                        let recent = self.db.messages(bot_id, 12);
+                                        let reply: Vec<String> = recent
+                                            .into_iter()
+                                            .filter(|m| m.id > msg_id && matches!(m.role.as_str(), "bot" | "quick_reply") && !m.text.trim().is_empty())
+                                            .map(|m| m.text)
+                                            .collect();
+                                        if !reply.is_empty() {
+                                            return (msg_id, Some(reply.join("\n\n")));
+                                        }
+                                        return (msg_id, None);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                    if !self.works(bot_id) {
+                        let recent = self.db.messages(bot_id, 12);
+                        let reply: Vec<String> = recent
+                            .into_iter()
+                            .filter(|m| m.id > msg_id && matches!(m.role.as_str(), "bot" | "quick_reply") && !m.text.trim().is_empty())
+                            .map(|m| m.text)
+                            .collect();
+                        if !reply.is_empty() {
+                            return (msg_id, Some(reply.join("\n\n")));
+                        }
+                    }
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) => {
+                    return (msg_id, if collected.is_empty() { None } else { Some(collected.join("\n\n")) });
+                }
+                Err(_) => {
+                    if !self.works(bot_id) {
+                        if !collected.is_empty() {
+                            return (msg_id, Some(collected.join("\n\n")));
+                        }
+                        let recent = self.db.messages(bot_id, 12);
+                        let reply: Vec<String> = recent
+                            .into_iter()
+                            .filter(|m| m.id > msg_id && matches!(m.role.as_str(), "bot" | "quick_reply") && !m.text.trim().is_empty())
+                            .map(|m| m.text)
+                            .collect();
+                        if !reply.is_empty() {
+                            return (msg_id, Some(reply.join("\n\n")));
+                        }
+                        if saw_working {
+                            return (msg_id, None);
+                        }
+                    } else {
+                        saw_working = true;
+                    }
+                }
             }
         }
     }

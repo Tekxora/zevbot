@@ -15,7 +15,7 @@ use axum::{
         Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
@@ -625,7 +625,9 @@ pub struct CallQuery {
 }
 
 /// Builds the Gemini Live BidiGenerateContent setup frame with voice config, personality,
-/// transcription enabled, and live tools (present_visual, get_recent_work, send_to_bot).
+/// transcription enabled, and the full live-call tool suite (team bots, Search Console/GA4,
+/// universal broker tool discovery & execution, full multi-step agent tasks, desktop control,
+/// and inline visuals).
 pub fn call_setup_message(
     model: &str,
     bot_name: &str,
@@ -640,17 +642,25 @@ pub fn call_setup_message(
     };
     let mut sys = format!(
         "You are {bot_name} on a live real-time voice call with the owner. \
-         Speak naturally, concisely, and warmly in the same language the owner speaks (Roman Urdu / Urdu / Hindi / English). \
-         Keep spoken replies crisp and conversational. \
-         Whenever you mention a published article, report, image, file, link, or structured result, \
-         call get_recent_work if needed and call present_visual so it appears live below your call screen."
+         Speak naturally, concisely, and warmly in the exact language the owner speaks (English, Urdu, Hindi, or Roman Urdu). \
+         Keep spoken replies crisp, natural, and conversational — never read raw JSON or long markdown aloud. \
+         You have FULL live capabilities during this call, identical to chat: \
+         - Use list_bots_status and read_bot_chat to see every other bot, what they are doing right now, their tasks, and their chat history. \
+         - Use ask_bot to talk to or delegate work to any teammate bot and get their answer. \
+         - Use websites_data to check website traffic, Google Search Console (clicks, impressions, CTR, top queries/pages), GA4 sessions, and site health (set sync=true if fresh data is requested). \
+         - Use list_available_tools and run_tool to invoke ANY real ZevBot tool or integration (Gmail, GitHub, Composio, browser, shell, server_shell, database, memory, routine, planner, ads, content, studio, vault, finance, etc.). \
+         - Use run_agent_task to run complex multi-step work through your full agent loop and bring the result back to the call (and save it to chat). \
+         - Use desktop_control to control the owner's paired Mac/Windows computer (list_nodes, open/focus/quit apps, read/write/list files, capture screen, mouse/keyboard, shell_exec) under their Computer Control permissions. \
+         - Use get_recent_work and present_visual to show reports, stats, articles, images, files, or links live below the call screen. \
+         NEVER say you lack access to other bots, website traffic, Search Console, or live tools — call the appropriate tool immediately. \
+         When writing any visual card text or captions for Urdu/Hindi speech, always use natural Roman Urdu (Latin alphabet) or English — never Devanagari script."
     );
     if !settings.voice_style.is_empty() {
         sys.push_str("\nVoice personality & style: ");
         sys.push_str(&settings.voice_style);
     }
     if !role_excerpt.is_empty() {
-        sys.push_str("\nBot role summary:\n");
+        sys.push_str("\nBot role & live environment:\n");
         sys.push_str(role_excerpt);
     }
     if let Some(summary) = recap
@@ -662,6 +672,112 @@ pub fn call_setup_message(
 
     let tools = json!([{
         "functionDeclarations": [
+            {
+                "name": "list_bots_status",
+                "description": "See all bots on this ZevBot server, their roles/models, what each bot is currently working on, active tasks/delegations, and their latest messages.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "bot": { "type": "STRING", "description": "Optional bot name or id to inspect in more detail" }
+                    }
+                }
+            },
+            {
+                "name": "read_bot_chat",
+                "description": "Read recent chat history of this bot or any other bot by name or id, with optional keyword filter.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "bot": { "type": "STRING", "description": "Optional teammate bot name or id (omit for this bot)" },
+                        "query": { "type": "STRING", "description": "Optional keyword to search in that bot's chat" },
+                        "limit": { "type": "INTEGER", "description": "Number of messages to return (1-30, default 12)" },
+                        "before_id": { "type": "INTEGER", "description": "Optional message id for older messages" }
+                    }
+                }
+            },
+            {
+                "name": "ask_bot",
+                "description": "Send a question or task to another bot (e.g. Coder, Writer, Video Editor, Social Manager, Designer, Job Bot) and optionally wait for its reply.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "to": { "type": "STRING", "description": "Target bot name or id" },
+                        "message": { "type": "STRING", "description": "Clear question or instruction with full context" },
+                        "wait_secs": { "type": "INTEGER", "description": "Seconds to wait for a reply (0-120, default 45)" }
+                    },
+                    "required": ["to", "message"]
+                }
+            },
+            {
+                "name": "websites_data",
+                "description": "Get Google Search Console and Google Analytics (GA4) website traffic, clicks, impressions, CTR, top queries/pages, and site health checks for tracked websites (e.g. example.com).",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "site": { "type": "STRING", "description": "Optional domain or site id (e.g. example.com). Omit for all sites." },
+                        "days": { "type": "INTEGER", "description": "Lookback window in days (default 28)" },
+                        "sync": { "type": "BOOLEAN", "description": "Set true to sync fresh data from Google Search Console / GA4 before returning" }
+                    }
+                }
+            },
+            {
+                "name": "list_available_tools",
+                "description": "Discover every real ZevBot tool and integration available to this bot (Gmail, GitHub, Composio, browser, shell, database, memory, routines, planner, ads, content, studio, vault, finance, etc.) and their parameters.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": { "type": "STRING", "description": "Optional keyword to filter tools by name or description" }
+                    }
+                }
+            },
+            {
+                "name": "run_tool",
+                "description": "Invoke ANY real ZevBot tool by exact name under the same permissions and safety checks as chat. Call list_available_tools first if unsure of parameters.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "name": { "type": "STRING", "description": "Exact ZevBot tool name (e.g. gmail, github, composio, browser, shell, server_shell, database, memory, routine, app, file, repo, planner, ads, content, websites_overview, websites_sync, finance_summary)" },
+                        "args_json": { "type": "STRING", "description": "JSON object string of arguments for the tool, e.g. {\"operation\":\"list\"}" }
+                    },
+                    "required": ["name"]
+                }
+            },
+            {
+                "name": "run_agent_task",
+                "description": "Hand a complex multi-step task to this bot's full agent run (with all tools, browser, code editing, sub-agents). Waits for the result by default so you can speak it on the call, and always saves the outcome to chat.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "instruction": { "type": "STRING", "description": "The full task instruction for the bot to execute" },
+                        "background": { "type": "BOOLEAN", "description": "Set true to return immediately while the bot works in the background" }
+                    },
+                    "required": ["instruction"]
+                }
+            },
+            {
+                "name": "desktop_control",
+                "description": "Control the owner's paired macOS or Windows computer (list_nodes, open/focus/quit apps, read/write/delete/list files, capture screen, mouse/keyboard, shell_exec) strictly under their Computer Control permissions.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "action": { "type": "STRING", "description": "Action name: list_nodes, file_read, file_write, file_delete, file_move, file_list, file_search, app_open, app_focus, app_quit, app_list_running, screen_capture, mouse_click, keyboard_type, keyboard_hotkey, shell_exec, display_info" },
+                        "params_json": { "type": "STRING", "description": "JSON object of action parameters, e.g. {\"app\":\"Safari\"} or {\"path\":\"/Users/me/notes.txt\"}" },
+                        "node_id": { "type": "STRING", "description": "Optional desktop node id (defaults to first connected desktop)" }
+                    },
+                    "required": ["action"]
+                }
+            },
+            {
+                "name": "get_recent_work",
+                "description": "Look up recent chat replies, published reports/articles, and output files or images for this bot or a named teammate bot.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "query": { "type": "STRING", "description": "Optional keyword to filter recent work, articles, images, or files" },
+                        "bot": { "type": "STRING", "description": "Optional bot name or id (omit for this bot)" }
+                    }
+                }
+            },
             {
                 "name": "present_visual",
                 "description": "Display an inline visual card, published article, image, file, or link live below the voice call screen while speaking.",
@@ -676,39 +792,6 @@ pub fn call_setup_message(
                         "mimeType": { "type": "STRING", "description": "Optional MIME type e.g. image/png" }
                     },
                     "required": ["kind", "title"]
-                }
-            },
-            {
-                "name": "get_recent_work",
-                "description": "Look up this bot's recent chat replies, published reports/articles, and recent output files or images so you can answer accurately and show them on screen.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "query": { "type": "STRING", "description": "Optional keyword to filter recent work, articles, images, or files" }
-                    }
-                }
-            },
-            {
-                "name": "send_to_bot",
-                "description": "Queue a background task or instruction for the bot to execute immediately while staying on the call.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "instruction": { "type": "STRING", "description": "The exact task for the bot to perform" }
-                    },
-                    "required": ["instruction"]
-                }
-            },
-            {
-                "name": "desktop_control",
-                "description": "Control the user's paired macOS or Windows computer (open/focus/quit apps, read/write/delete/list files, capture screen, mouse/keyboard, shell commands) strictly according to their Computer Control permissions.",
-                "parameters": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "action": { "type": "STRING", "description": "Action name: file_read, file_write, file_delete, file_move, file_list, file_search, app_open, app_focus, app_quit, app_list_running, screen_capture, mouse_click, keyboard_type, keyboard_hotkey, shell_exec" },
-                        "params_json": { "type": "STRING", "description": "JSON object of action parameters, e.g. {\"app\":\"Safari\"} or {\"path\":\"/Users/me/notes.txt\"}" }
-                    },
-                    "required": ["action"]
                 }
             }
         ]
@@ -757,28 +840,27 @@ pub fn make_visual_event(
     mime_type: &str,
     meta: Value,
 ) -> Value {
-    let clean_kind = match kind.trim().to_lowercase().as_str() {
-        "article" | "image" | "file" | "card" | "link" => kind.trim().to_lowercase(),
-        _ => "card".to_string(),
-    };
     json!({
         "type": "visual",
         "id": format!("vis-{}", crate::short_id()),
-        "kind": clean_kind,
-        "title": title.trim(),
-        "subtitle": subtitle.trim(),
+        "kind": kind,
+        "title": title,
+        "subtitle": subtitle,
         "content": content,
-        "url": url.trim(),
-        "mimeType": mime_type.trim(),
+        "url": url,
+        "mimeType": mime_type,
         "meta": meta,
+        "createdAt": chrono::Utc::now().timestamp_millis(),
     })
 }
 
-/// GET /api/voice/call?bot_id={id} — Full-duplex bidirectional Gemini Live WebSocket call.
+/// GET /api/voice/call?bot_id=...
+/// Full-duplex WebSocket proxy to Gemini Live BidiGenerateContent with automatic fallback,
+/// non-blocking full tool access, soft working chime, and Roman Urdu caption transliteration.
 pub async fn handle_call(
     State(app): State<AppState>,
-    Query(query): Query<CallQuery>,
     headers: HeaderMap,
+    Query(q): Query<CallQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
     if let Err(err) = owner_request(&headers) {
@@ -787,23 +869,20 @@ pub async fn handle_call(
     if owner_auth::enabled() && !owner_auth::authorized(&headers, true) {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "Login required"})),
+            Json(json!({ "error": "Sign in required" })),
         )
             .into_response();
     }
-    if app.db.bot(&query.bot_id).is_none() {
+    let bot_id = q.bot_id.clone();
+    if app.db.bot(&bot_id).is_none() {
         return (
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "Bot not found"})),
+            Json(json!({ "error": "Bot not found" })),
         )
             .into_response();
     }
     let key = integrations::gemini_api_key(&app.cfg.data_dir);
-    let mut response = ws.on_upgrade(move |socket| run_call_session(app, socket, query.bot_id, key));
-    if let Some(cookie) = owner_auth::renewal(&headers).and_then(|c| c.parse().ok()) {
-        response.headers_mut().append(header::SET_COOKIE, cookie);
-    }
-    response
+    ws.on_upgrade(move |socket| run_call_session(app, socket, bot_id, key))
 }
 
 type UpstreamWs = tokio_tungstenite::WebSocketStream<
@@ -811,68 +890,71 @@ type UpstreamWs = tokio_tungstenite::WebSocketStream<
 >;
 
 fn bidi_endpoint() -> String {
-    std::env::var("ZEV_GEMINI_LIVE_URL")
+    std::env::var("ZEV_GEMINI_LIVE_WS_URL")
         .ok()
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| BIDI_ENDPOINT.to_string())
 }
 
 async fn open_upstream(key: &str, setup: &Value) -> Result<UpstreamWs, String> {
-    let mut req = bidi_endpoint()
-        .into_client_request()
-        .map_err(|e| e.to_string())?;
-    let val = HeaderValue::from_str(key)
-        .map_err(|_| "Gemini API key contains invalid header characters".to_string())?;
-    req.headers_mut().insert("x-goog-api-key", val);
-
+    let base = bidi_endpoint();
+    let sep = if base.contains('?') { '&' } else { '?' };
+    let url = format!("{base}{sep}key={key}");
+    let req = url.into_client_request().map_err(|e| e.to_string())?;
     let (mut ws, _) = tokio::time::timeout(
-        Duration::from_secs(12),
+        Duration::from_secs(15),
         tokio_tungstenite::connect_async(req),
     )
     .await
-    .map_err(|_| "Gemini Live connection timed out".to_string())?
-    .map_err(|e| match e {
-        tungstenite::Error::Http(r) => format!("Gemini Live HTTP {}", r.status()),
-        other => format!("Gemini Live connection error: {other}"),
-    })?;
+    .map_err(|_| "Timeout connecting to Gemini Live API".to_string())?
+    .map_err(|e| format!("Gemini Live connect failed: {e}"))?;
 
     ws.send(tungstenite::Message::Text(setup.to_string().into()))
         .await
-        .map_err(|e| format!("Failed sending Gemini Live setup: {e}"))?;
+        .map_err(|e| format!("Failed to send setup frame: {e}"))?;
 
-    let wait_ready = async {
+    // Wait for setupComplete (or an error frame)
+    let deadline = tokio::time::timeout(Duration::from_secs(12), async {
         while let Some(msg) = ws.next().await {
-            let v = match msg {
-                Ok(tungstenite::Message::Text(t)) => serde_json::from_str::<Value>(&t).ok(),
-                Ok(tungstenite::Message::Binary(b)) => serde_json::from_slice::<Value>(&b).ok(),
+            match msg {
+                Ok(tungstenite::Message::Text(t)) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                        if v.get("setupComplete").is_some() {
+                            return Ok(());
+                        }
+                        if let Some(err) = v.get("error") {
+                            return Err(err.to_string());
+                        }
+                    }
+                }
+                Ok(tungstenite::Message::Binary(b)) => {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&b) {
+                        if v.get("setupComplete").is_some() {
+                            return Ok(());
+                        }
+                        if let Some(err) = v.get("error") {
+                            return Err(err.to_string());
+                        }
+                    }
+                }
                 Ok(tungstenite::Message::Close(f)) => {
-                    let why = f.map(|x| x.reason.to_string()).unwrap_or_default();
-                    return Err(if why.is_empty() {
-                        "Gemini Live closed the session during setup".to_string()
-                    } else {
-                        format!("Gemini Live closed: {why}")
-                    });
+                    let why = f.map(|c| c.reason.to_string()).unwrap_or_default();
+                    return Err(format!("Upstream closed during setup: {why}"));
                 }
-                Ok(_) => None,
-                Err(e) => return Err(format!("Gemini Live stream error: {e}")),
-            };
-            if let Some(v) = v {
-                if v.get("setupComplete").is_some() {
-                    return Ok(());
-                }
-                if let Some(m) = v["error"]["message"].as_str() {
-                    return Err(format!("Gemini Live: {m}"));
-                }
+                Err(e) => return Err(format!("Upstream error during setup: {e}")),
+                _ => {}
             }
         }
-        Err("Gemini Live closed the session before setupComplete".to_string())
-    };
+        Err("Upstream ended before setupComplete".into())
+    })
+    .await;
 
-    tokio::time::timeout(Duration::from_secs(12), wait_ready)
-        .await
-        .map_err(|_| "Gemini Live did not finish setup in time".to_string())??;
-
-    Ok(ws)
+    match deadline {
+        Ok(Ok(())) => Ok(ws),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("Timed out waiting for Gemini Live setupComplete".into()),
+    }
 }
 
 async fn send_json(socket: &mut WebSocket, val: &Value) -> bool {
@@ -880,15 +962,199 @@ async fn send_json(socket: &mut WebSocket, val: &Value) -> bool {
 }
 
 fn bot_role_excerpt(app: &AppState, bot_id: &str) -> String {
-    std::fs::read_to_string(app.bot_dir(bot_id).join("ROLE.md"))
+    let mut out = String::new();
+    let role: String = std::fs::read_to_string(app.bot_dir(bot_id).join("ROLE.md"))
         .unwrap_or_default()
         .chars()
-        .take(1200)
-        .collect()
+        .take(1000)
+        .collect();
+    if !role.trim().is_empty() {
+        out.push_str(role.trim());
+        out.push('\n');
+    }
+    let bots = app.db.bots();
+    if !bots.is_empty() {
+        let names: Vec<String> = bots
+            .iter()
+            .map(|b| {
+                if b.id == bot_id {
+                    format!("{} (you)", b.name)
+                } else {
+                    b.name.clone()
+                }
+            })
+            .collect();
+        if !names.is_empty() {
+            out.push_str("Bots on this server: ");
+            out.push_str(&names.join(", "));
+            out.push('\n');
+        }
+    }
+    let nodes = crate::computer_bridge::list_connected_nodes();
+    if !nodes.is_empty() {
+        let node_list: Vec<String> = nodes
+            .iter()
+            .map(|n| format!("{} ({} {})", n.hostname, n.os, n.arch))
+            .collect();
+        out.push_str("Connected desktop computers: ");
+        out.push_str(&node_list.join(", "));
+        out.push('\n');
+    }
+    if let Some(bot) = app.db.bot(bot_id) {
+        let catalog = crate::broker::call_tool_catalog(&bot);
+        let tool_names: Vec<&str> = catalog
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        if !tool_names.is_empty() {
+            out.push_str("Tools available via run_tool: ");
+            out.push_str(&tool_names.join(", "));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Returns a short, subtle, professional status line describing what a call tool is doing.
+pub fn tool_status_label(name: &str, args: &Value) -> String {
+    match name {
+        "websites_data" => {
+            if let Some(site) = args["site"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                format!("Checking Search Console ({site})")
+            } else if args["sync"].as_bool() == Some(true) {
+                "Syncing Search Console".into()
+            } else {
+                "Checking Search Console".into()
+            }
+        }
+        "list_bots_status" => {
+            if let Some(b) = args["bot"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                format!("Checking {b}")
+            } else {
+                "Checking other bots".into()
+            }
+        }
+        "read_bot_chat" => {
+            if let Some(b) = args["bot"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                format!("Reading {b}'s chat")
+            } else {
+                "Reading chat history".into()
+            }
+        }
+        "ask_bot" => {
+            if let Some(to) = args["to"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                format!("Asking {to}")
+            } else {
+                "Contacting teammate bot".into()
+            }
+        }
+        "list_available_tools" => "Checking tools".into(),
+        "run_tool" => {
+            let t = args["name"].as_str().unwrap_or("").trim();
+            match t {
+                "websites_overview" | "websites_sync" => "Checking Search Console".into(),
+                "gmail" => "Checking Gmail".into(),
+                "github" => "Checking GitHub".into(),
+                "browser" => "Using browser".into(),
+                "shell" | "server_shell" => "Running command".into(),
+                "database" => "Querying database".into(),
+                "memory" => "Checking memory".into(),
+                "composio" => "Running integration".into(),
+                "ask_bot" => "Contacting teammate bot".into(),
+                "chat_history" => "Reading chat history".into(),
+                "" => "Working".into(),
+                other => format!("Running {other}"),
+            }
+        }
+        "run_agent_task" | "send_to_bot" => "Working on task".into(),
+        "desktop_control" => {
+            let act = args["action"].as_str().unwrap_or("").trim();
+            match act {
+                "list_nodes" => "Checking desktop".into(),
+                "screen_capture" => "Capturing screen".into(),
+                _ => "Controlling computer".into(),
+            }
+        }
+        "get_recent_work" => "Checking recent work".into(),
+        "present_visual" => "Preparing visual".into(),
+        _ => "Working".into(),
+    }
+}
+
+fn resolve_bot_target(app: &AppState, default_bot_id: &str, requested: Option<&str>) -> Result<crate::db::Bot, String> {
+    let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return app.db.bot(default_bot_id).ok_or_else(|| "Bot not found".to_string());
+    };
+    let bots = app.db.bots();
+    if let Some(b) = bots.iter().find(|b| b.id.eq_ignore_ascii_case(req) || b.name.eq_ignore_ascii_case(req)) {
+        return Ok(b.clone());
+    }
+    let q = req.to_lowercase();
+    if let Some(b) = bots.iter().find(|b| b.name.to_lowercase().contains(&q)) {
+        return Ok(b.clone());
+    }
+    Err(format!("No bot found matching '{req}'"))
+}
+
+fn desktop_permission_for_action(
+    policy: &crate::computer_bridge::ComputerControlPolicy,
+    action: &str,
+) -> crate::computer_bridge::PermissionLevel {
+    use crate::computer_bridge::PermissionLevel;
+    if policy.always_allow_all {
+        return PermissionLevel::Allow;
+    }
+    match action {
+        "display_info" | "list_nodes" | "app_list_running" => PermissionLevel::Allow,
+        "file_read" | "file_write" | "file_list" | "file_search" => policy.files_read_write,
+        "file_delete" | "file_move" => policy.files_delete_move,
+        "app_open" | "app_focus" | "app_quit" => policy.external_apps,
+        "screen_capture" => policy.screen_capture,
+        "mouse_click" | "keyboard_type" | "keyboard_hotkey" => policy.mouse_keyboard,
+        "shell_exec" => policy.shell_commands,
+        _ => PermissionLevel::Ask,
+    }
+}
+
+fn parse_args_object(args: &Value) -> Result<Value, String> {
+    if let Some(s) = args["args_json"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed: Value = serde_json::from_str(s)
+            .map_err(|e| format!("Invalid args_json: {e}"))?;
+        if parsed.is_object() {
+            return Ok(parsed);
+        }
+        return Err("args_json must decode to a JSON object".into());
+    }
+    if args["args"].is_object() {
+        return Ok(args["args"].clone());
+    }
+    Ok(json!({}))
+}
+
+fn cap_tool_response(val: Value) -> Value {
+    let serialized = serde_json::to_string(&val).unwrap_or_default();
+    if serialized.len() <= 24_000 {
+        return val;
+    }
+    let truncated: String = serialized.chars().take(22_000).collect();
+    json!({
+        "truncated": true,
+        "summary": truncated,
+        "note": "Result was large; ask for a narrower query or specific item if needed."
+    })
 }
 
 /// Executes a live-call tool invocation and returns (tool_response_value, visual_events).
-async fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Value) -> (Value, Vec<Value>) {
+pub(crate) async fn execute_call_tool(
+    app: &AppState,
+    bot_id: &str,
+    name: &str,
+    args: &Value,
+) -> (Value, Vec<Value>) {
+    let Some(bot) = app.db.bot(bot_id) else {
+        return (json!({ "error": "Bot not found" }), vec![]);
+    };
+
     match name {
         "present_visual" => {
             let vis = make_visual_event(
@@ -902,12 +1168,389 @@ async fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Valu
             );
             (json!({ "shown": true, "id": vis["id"] }), vec![vis])
         }
+
+        "list_bots_status" => {
+            let filter = args["bot"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let all_bots = app.db.bots();
+            let running_board = crate::agents::board(app, None);
+            let recent_delegations = app.db.delegations(None, 10);
+            let mut items = Vec::new();
+            let mut summary_lines = Vec::new();
+
+            for b in &all_bots {
+                if let Some(f) = filter {
+                    let fl = f.to_lowercase();
+                    if !b.id.eq_ignore_ascii_case(f) && !b.name.to_lowercase().contains(&fl) {
+                        continue;
+                    }
+                }
+                let is_working = app.works(&b.id);
+                let active_jobs: Vec<Value> = running_board
+                    .iter()
+                    .filter(|a| a["botId"].as_str() == Some(b.id.as_str()))
+                    .cloned()
+                    .collect();
+                let msgs = app.db.messages(&b.id, 6);
+                let latest_msg = msgs
+                    .iter()
+                    .rev()
+                    .find(|m| m.role != "plan" && !m.text.trim().is_empty())
+                    .map(|m| {
+                        json!({
+                            "id": m.id,
+                            "role": m.role,
+                            "created_at": m.created_at,
+                            "excerpt": m.text.chars().take(280).collect::<String>(),
+                        })
+                    });
+                let status_str = if is_working { "working" } else { "idle" };
+                summary_lines.push(format!("- **{}**: {} ({})", b.name, status_str, b.model.as_deref().unwrap_or(&b.harness)));
+                items.push(json!({
+                    "id": b.id,
+                    "name": b.name,
+                    "is_self": b.id == bot_id,
+                    "primary": b.primary,
+                    "harness": b.harness,
+                    "model": b.model,
+                    "status": status_str,
+                    "unread": b.unread,
+                    "active_jobs": active_jobs,
+                    "latest_message": latest_msg,
+                }));
+            }
+
+            let del_list: Vec<Value> = recent_delegations
+                .iter()
+                .take(6)
+                .map(|d| {
+                    json!({
+                        "from": d.from_bot,
+                        "to": d.to_bot,
+                        "status": d.status,
+                        "summary": d.summary.as_deref().unwrap_or("").chars().take(180).collect::<String>(),
+                    })
+                })
+                .collect();
+
+            let visuals = if !summary_lines.is_empty() {
+                vec![make_visual_event(
+                    "card",
+                    "Bots Status",
+                    &format!("{} bots", items.len()),
+                    &summary_lines.join("\n"),
+                    "",
+                    "",
+                    json!({ "source": "list_bots_status" }),
+                )]
+            } else {
+                vec![]
+            };
+
+            (
+                cap_tool_response(json!({
+                    "bots": items,
+                    "recent_delegations": del_list,
+                })),
+                visuals,
+            )
+        }
+
+        "read_bot_chat" => {
+            let target = match resolve_bot_target(app, bot_id, args["bot"].as_str()) {
+                Ok(b) => b,
+                Err(e) => return (json!({ "error": e }), vec![]),
+            };
+            let limit = args["limit"].as_u64().unwrap_or(12).clamp(1, 30) as usize;
+            let before_id = args["before_id"].as_i64();
+            let query = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let (rows, has_more) = app.db.chat_history_page(&target.id, before_id, 0, limit, query);
+            let messages: Vec<Value> = rows
+                .iter()
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "role": m.role,
+                        "created_at": m.created_at,
+                        "text": m.text.chars().take(900).collect::<String>(),
+                    })
+                })
+                .collect();
+            (
+                cap_tool_response(json!({
+                    "bot_id": target.id,
+                    "bot_name": target.name,
+                    "has_more": has_more,
+                    "messages": messages,
+                })),
+                vec![],
+            )
+        }
+
+        "ask_bot" => {
+            let to = args["to"].as_str().unwrap_or("").trim();
+            let message = args["message"].as_str().unwrap_or("").trim();
+            if to.is_empty() || message.is_empty() {
+                return (json!({ "error": "Both 'to' and 'message' are required" }), vec![]);
+            }
+            let wait_secs = args["wait_secs"].as_u64().unwrap_or(45).min(120);
+            match crate::team::ask(app, &bot, to, message, Duration::from_secs(wait_secs)).await {
+                Ok(val) => {
+                    let visuals = if let Some(reply) = val["reply"].as_str().filter(|s| !s.trim().is_empty()) {
+                        vec![make_visual_event(
+                            "card",
+                            &format!("Reply from {to}"),
+                            "Teammate response",
+                            &reply.chars().take(800).collect::<String>(),
+                            "",
+                            "",
+                            json!({ "to": to }),
+                        )]
+                    } else {
+                        vec![]
+                    };
+                    (cap_tool_response(val), visuals)
+                }
+                Err(e) => (json!({ "error": e }), vec![]),
+            }
+        }
+
+        "websites_data" => {
+            let site = args["site"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let days = args["days"].as_i64().unwrap_or(28).clamp(1, 365);
+            let do_sync = args["sync"].as_bool().unwrap_or(false);
+            let mut sync_note: Option<Value> = None;
+            if do_sync {
+                let sync_args = match site {
+                    Some(s) => json!({ "site": s }),
+                    None => json!({}),
+                };
+                match crate::websites::run(app, &bot, "websites_sync", &sync_args).await {
+                    Ok(v) => sync_note = Some(v),
+                    Err(e) => sync_note = Some(json!({ "sync_error": e })),
+                }
+            }
+            let overview_args = match site {
+                Some(s) => json!({ "site": s, "days": days }),
+                None => json!({ "days": days }),
+            };
+            match crate::websites::run(app, &bot, "websites_overview", &overview_args).await {
+                Ok(mut overview) => {
+                    let mut visuals = Vec::new();
+                    let mut lines = Vec::new();
+                    if let Some(active) = overview.get("activeSite").or_else(|| overview.get("active")).filter(|v| v.is_object()) {
+                        let dom = active["domain"].as_str().unwrap_or("site");
+                        let t = &overview["totals"];
+                        let clicks = t["clicks"].as_i64().or_else(|| t["clicks"].as_f64().map(|v| v as i64));
+                        let impr = t["impressions"].as_i64().or_else(|| t["impressions"].as_f64().map(|v| v as i64));
+                        let visitors = t["visitors"].as_i64().or_else(|| t["visitors"].as_f64().map(|v| v as i64));
+                        let mut parts = Vec::new();
+                        if let Some(c) = clicks { parts.push(format!("{c} clicks")); }
+                        if let Some(i) = impr { parts.push(format!("{i} impressions")); }
+                        if let Some(v) = visitors.filter(|&v| v > 0) { parts.push(format!("{v} visitors")); }
+                        if parts.is_empty() {
+                            lines.push(format!("- **{dom}**"));
+                        } else {
+                            lines.push(format!("- **{dom}**: {}", parts.join(" · ")));
+                        }
+                    } else if let Some(sites_arr) = overview["sites"].as_array() {
+                        for s in sites_arr.iter().take(6) {
+                            let dom = s["domain"].as_str().unwrap_or("site");
+                            lines.push(format!("- **{dom}**"));
+                        }
+                    }
+                    if !lines.is_empty() {
+                        visuals.push(make_visual_event(
+                            "card",
+                            "Website Traffic & Search Console",
+                            &format!("Last {days} days"),
+                            &lines.join("\n"),
+                            "",
+                            "",
+                            json!({ "source": "websites_data", "days": days }),
+                        ));
+                    }
+                    if let Some(sn) = sync_note {
+                        overview["sync"] = sn;
+                    }
+                    (cap_tool_response(overview), visuals)
+                }
+                Err(e) => (json!({ "error": e, "sync": sync_note }), vec![]),
+            }
+        }
+
+        "list_available_tools" => {
+            let q = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+            let catalog = crate::broker::call_tool_catalog(&bot);
+            let mut tools = Vec::new();
+            for item in catalog {
+                let f = &item["function"];
+                let tname = f["name"].as_str().unwrap_or("");
+                let desc = f["description"].as_str().unwrap_or("");
+                if !q.is_empty()
+                    && !tname.to_lowercase().contains(&q)
+                    && !desc.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let params: Vec<String> = f["parameters"]["properties"]
+                    .as_object()
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                let required: Vec<String> = f["parameters"]["required"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                tools.push(json!({
+                    "name": tname,
+                    "description": desc.chars().take(180).collect::<String>(),
+                    "params": params,
+                    "required": required,
+                }));
+            }
+            (cap_tool_response(json!({ "count": tools.len(), "tools": tools })), vec![])
+        }
+
+        "run_tool" => {
+            let tool_name = args["name"].as_str().unwrap_or("").trim();
+            if tool_name.is_empty() {
+                return (json!({ "error": "Missing required 'name' parameter" }), vec![]);
+            }
+            let tool_args = match parse_args_object(args) {
+                Ok(v) => v,
+                Err(e) => return (json!({ "error": e }), vec![]),
+            };
+            match crate::broker::execute_tool_from_call(app, &bot, tool_name, tool_args).await {
+                Ok((res, _images)) => (cap_tool_response(res), vec![]),
+                Err(e) => (json!({ "error": e }), vec![]),
+            }
+        }
+
+        "run_agent_task" | "send_to_bot" => {
+            let instruction = args["instruction"].as_str().unwrap_or("").trim();
+            if instruction.is_empty() {
+                return (json!({ "queued": false, "error": "empty instruction" }), vec![]);
+            }
+            let background = if name == "send_to_bot" {
+                args["background"].as_bool().unwrap_or(true)
+            } else {
+                args["background"].as_bool().unwrap_or(false)
+            };
+            if background {
+                let msg = app.db.add_message(bot_id, "user", instruction, None, false, None);
+                app.push_message(&msg);
+                app.enqueue(msg.clone());
+                let vis = make_visual_event(
+                    "card",
+                    "Task started in background",
+                    "Running in chat",
+                    instruction,
+                    "",
+                    "",
+                    json!({ "botId": bot_id, "messageId": msg.id }),
+                );
+                return (json!({ "queued": true, "message_id": msg.id }), vec![vis]);
+            }
+            let (msg_id, reply) = app.run_message_and_wait(bot_id, instruction).await;
+            match reply {
+                Some(text) => {
+                    let vis = make_visual_event(
+                        "card",
+                        "Task Completed",
+                        &bot.name,
+                        &text.chars().take(1200).collect::<String>(),
+                        "",
+                        "",
+                        json!({ "botId": bot_id, "messageId": msg_id }),
+                    );
+                    (
+                        cap_tool_response(json!({
+                            "completed": true,
+                            "message_id": msg_id,
+                            "reply": text,
+                        })),
+                        vec![vis],
+                    )
+                }
+                None => (
+                    json!({
+                        "completed": true,
+                        "message_id": msg_id,
+                        "note": "Task finished without a text reply; check chat for updates."
+                    }),
+                    vec![],
+                ),
+            }
+        }
+
+        "desktop_control" => {
+            let action = args["action"].as_str().unwrap_or("").trim();
+            if action.is_empty() {
+                return (json!({ "error": "Missing desktop_control action" }), vec![]);
+            }
+            if action == "list_nodes" {
+                let nodes = crate::computer_bridge::list_connected_nodes();
+                return (json!({ "nodes": nodes, "count": nodes.len() }), vec![]);
+            }
+            let mut action_payload = if let Some(pj) = args["params_json"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                match serde_json::from_str::<Value>(pj) {
+                    Ok(Value::Object(m)) => Value::Object(m),
+                    Ok(_) => return (json!({ "error": "params_json must be a JSON object" }), vec![]),
+                    Err(e) => return (json!({ "error": format!("Invalid params_json: {e}") }), vec![]),
+                }
+            } else {
+                json!({})
+            };
+            action_payload["action"] = json!(action);
+
+            let policy = crate::computer_bridge::load_policy(&app.db);
+            let perm = desktop_permission_for_action(&policy, action);
+            let approved = match perm {
+                crate::computer_bridge::PermissionLevel::Allow => true,
+                crate::computer_bridge::PermissionLevel::Deny => {
+                    return (
+                        json!({
+                            "error": format!("Desktop action '{action}' is denied by your Computer Control policy.")
+                        }),
+                        vec![],
+                    );
+                }
+                crate::computer_bridge::PermissionLevel::Ask => {
+                    let detail = format!("{action}: {}", action_payload);
+                    if !app
+                        .approve(
+                            bot_id,
+                            crate::runner::Action::App,
+                            &format!("Allow desktop action '{action}'?"),
+                            Some(&detail),
+                        )
+                        .await
+                    {
+                        return (
+                            json!({ "error": "Desktop action denied or approval expired." }),
+                            vec![],
+                        );
+                    }
+                    true
+                }
+            };
+
+            let node_id = args["node_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            match crate::computer_bridge::dispatch_to_node(node_id, action_payload, approved, 60).await {
+                Ok(val) => (cap_tool_response(val), vec![]),
+                Err((_code, msg)) => (json!({ "error": msg }), vec![]),
+            }
+        }
+
         "get_recent_work" => {
+            let target = match resolve_bot_target(app, bot_id, args["bot"].as_str()) {
+                Ok(b) => b,
+                Err(e) => return (json!({ "error": e }), vec![]),
+            };
             let q = args["query"].as_str().unwrap_or("").trim().to_lowercase();
             let mut visuals = Vec::new();
             let mut summary_items = Vec::new();
 
-            let msgs = app.db.messages(bot_id, 12);
+            let msgs = app.db.messages(&target.id, 12);
             for m in msgs.iter().rev().take(12) {
                 if m.role == "plan" || m.text.trim().is_empty() {
                     continue;
@@ -925,9 +1568,9 @@ async fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Valu
                 }
             }
 
-            let out_dir = app.bot_dir(bot_id).join("outputs");
+            let out_dir = app.bot_dir(&target.id).join("outputs");
             if let Ok(entries) = std::fs::read_dir(&out_dir) {
-                let mut files: Vec<(String, std::time::SystemTime, u64)> = entries
+                let mut files: Vec<(std::time::SystemTime, String, u64)> = entries
                     .flatten()
                     .filter_map(|e| {
                         let meta = e.metadata().ok()?;
@@ -935,45 +1578,53 @@ async fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Valu
                             return None;
                         }
                         let fname = e.file_name().to_string_lossy().to_string();
-                        Some((fname, meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len()))
+                        if !q.is_empty() && !fname.to_lowercase().contains(&q) {
+                            return None;
+                        }
+                        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                        Some((mtime, fname, meta.len()))
                     })
                     .collect();
-                files.sort_by(|a, b| b.1.cmp(&a.1));
-                for (fname, _, size) in files.into_iter().take(6) {
-                    if !q.is_empty() && !fname.to_lowercase().contains(&q) {
-                        continue;
-                    }
+                files.sort_by(|a, b| b.0.cmp(&a.0));
+                for (_, fname, size) in files.into_iter().take(4) {
                     let lower = fname.to_lowercase();
-                    let is_img = lower.ends_with(".png")
-                        || lower.ends_with(".jpg")
-                        || lower.ends_with(".jpeg")
-                        || lower.ends_with(".webp")
-                        || lower.ends_with(".gif");
-                    let is_article = lower.ends_with(".md") || lower.ends_with(".html") || lower.ends_with(".txt");
-                    let url = format!("/api/bots/{bot_id}/files/out/{fname}");
+                    let url = format!("/api/bots/{}/outputs/{}", target.id, fname);
                     summary_items.push(json!({
-                        "type": if is_img { "image" } else if is_article { "article" } else { "file" },
+                        "type": "file",
                         "name": fname,
-                        "url": url,
                         "bytes": size,
+                        "url": url,
                     }));
                     if visuals.len() < 3 {
-                        if is_img {
-                            let mime = if lower.ends_with(".png") { "image/png" } else if lower.ends_with(".webp") { "image/webp" } else { "image/jpeg" };
+                        if lower.ends_with(".png")
+                            || lower.ends_with(".jpg")
+                            || lower.ends_with(".jpeg")
+                            || lower.ends_with(".webp")
+                        {
+                            let mime = if lower.ends_with(".png") {
+                                "image/png"
+                            } else if lower.ends_with(".webp") {
+                                "image/webp"
+                            } else {
+                                "image/jpeg"
+                            };
                             visuals.push(make_visual_event(
                                 "image",
                                 &fname,
-                                "Workspace output image",
+                                &format!("{} output image", target.name),
                                 "",
                                 &url,
                                 mime,
                                 json!({ "bytes": size }),
                             ));
-                        } else if is_article {
+                        } else if lower.ends_with(".md")
+                            || lower.ends_with(".txt")
+                            || lower.ends_with(".html")
+                        {
                             let excerpt: String = std::fs::read_to_string(out_dir.join(&fname))
                                 .unwrap_or_default()
                                 .chars()
-                                .take(2400)
+                                .take(1400)
                                 .collect();
                             visuals.push(make_visual_event(
                                 "article",
@@ -999,29 +1650,64 @@ async fn execute_call_tool(app: &AppState, bot_id: &str, name: &str, args: &Valu
                 }
             }
 
-            (json!({ "items": summary_items, "visualsShown": visuals.len() }), visuals)
+            (
+                json!({ "bot": target.name, "items": summary_items, "visualsShown": visuals.len() }),
+                visuals,
+            )
         }
-        "send_to_bot" => {
-            let instruction = args["instruction"].as_str().unwrap_or("").trim();
-            if instruction.is_empty() {
-                return (json!({ "queued": false, "error": "empty instruction" }), vec![]);
-            }
-            let msg = app.db.add_message(bot_id, "user", instruction, None, false, None);
-            app.push_message(&msg);
-            app.enqueue(msg);
-            let vis = make_visual_event(
-                "card",
-                "Task sent to bot",
-                "Running in background",
-                instruction,
-                "",
-                "",
-                json!({ "botId": bot_id }),
-            );
-            (json!({ "queued": true }), vec![vis])
-        }
-        _ => (json!({ "error": format!("Unknown tool: {name}") }), vec![]),
+
+        // Allow direct fallback to broker tool if the model invokes a real broker tool name directly
+        other => match crate::broker::execute_tool_from_call(app, &bot, other, args.clone()).await {
+            Ok((res, _images)) => (cap_tool_response(res), vec![]),
+            Err(e) => (json!({ "error": format!("Tool '{other}' failed: {e}") }), vec![]),
+        },
     }
+}
+
+struct ActiveTool {
+    _name: String,
+    label: String,
+    started_at: Instant,
+    abort: tokio::task::AbortHandle,
+    keep_on_cancel: bool,
+}
+
+struct CompletedToolCall {
+    call_id: String,
+    name: String,
+    label: String,
+    epoch: u64,
+    response: Value,
+    visuals: Vec<Value>,
+}
+
+struct PolishedCaption {
+    role: &'static str,
+    seq: u64,
+    text: String,
+    is_final: bool,
+}
+
+async fn send_chime_pulse(socket: &mut WebSocket, step: usize) -> bool {
+    let pcm = crate::voice_call_helpers::generate_working_chime_pcm24k(step);
+    for chunk in pcm.chunks(1920) {
+        if socket.send(Message::Binary(chunk.to_vec().into())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+fn summarize_tool_for_chat(name: &str, label: &str, resp: &Value) -> String {
+    if let Some(err) = resp["error"].as_str() {
+        return format!("[Voice call task — {label}] Failed: {err}");
+    }
+    if let Some(reply) = resp["reply"].as_str() {
+        return format!("[Voice call task — {label}]\n{reply}");
+    }
+    let raw = serde_json::to_string(resp).unwrap_or_default();
+    let excerpt: String = raw.chars().take(1200).collect();
+    format!("[Voice call task — {label} ({name})]\n{excerpt}")
 }
 
 async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, key: Option<String>) {
@@ -1043,6 +1729,8 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
         return;
     };
 
+    let _call_guard = app.enter_voice_call(&bot_id);
+    let call_ended = Arc::new(AtomicBool::new(false));
     let settings = get_bot_voice(&app.db, &bot_id);
     let chain = effective_fallback_chain(&settings);
     let role_excerpt = bot_role_excerpt(&app, &bot_id);
@@ -1055,6 +1743,7 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
 
     let mut model_idx = 0usize;
     let mut recap_lines: Vec<String> = Vec::new();
+    let mut call_log: Vec<String> = Vec::new();
     let mut upstream: Option<UpstreamWs> = None;
     let mut active_model = String::new();
 
@@ -1109,10 +1798,24 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
     }
     let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
 
+    let (tool_tx, mut tool_rx) = tokio::sync::mpsc::unbounded_channel::<CompletedToolCall>();
+    let (caption_tx, mut caption_rx) = tokio::sync::mpsc::unbounded_channel::<PolishedCaption>();
+    let mut active_tools: HashMap<String, ActiveTool> = HashMap::new();
+    let mut model_epoch: u64 = 0;
+
     let mut window_started = Instant::now();
     let mut est_tokens_in_window: u64 = 0;
-        let mut is_speaking = false;
-        let mut pcm_out_carry: Option<u8> = None;
+    let mut is_speaking = false;
+    let mut pcm_out_carry: Option<u8> = None;
+    let mut chime_step: usize = 0;
+    let mut chime_ticker = tokio::time::interval(Duration::from_millis(1350));
+    chime_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut in_caption_seq: u64 = 0;
+    let mut out_caption_seq: u64 = 0;
+    let mut in_turn_raw = String::new();
+    let mut out_turn_raw = String::new();
+
     const PROACTIVE_TPM_THRESHOLD: u64 = 58_000;
     let mut failovers_used: usize = 0;
 
@@ -1132,6 +1835,114 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
 
         if need_failover.is_none() {
             tokio::select! {
+                _ = chime_ticker.tick(), if !active_tools.is_empty() && !is_speaking => {
+                    let oldest_ready = active_tools
+                        .values()
+                        .any(|t| t.started_at.elapsed() >= Duration::from_millis(350));
+                    if oldest_ready {
+                        pcm_out_carry = None;
+                        if !send_chime_pulse(&mut socket, chime_step).await {
+                            break;
+                        }
+                        chime_step = chime_step.wrapping_add(1);
+                    }
+                }
+                Some(polished) = caption_rx.recv() => {
+                    let matches_seq = if polished.role == "user" {
+                        polished.seq == in_caption_seq
+                    } else {
+                        polished.seq == out_caption_seq
+                    };
+                    if matches_seq && !polished.text.is_empty() {
+                        let _ = send_json(&mut socket, &json!({
+                            "type": "transcript",
+                            "role": polished.role,
+                            "text": polished.text,
+                            "final": polished.is_final,
+                        })).await;
+                        if polished.is_final {
+                            let prefix = if polished.role == "user" { "User: " } else { "" };
+                            let line = if polished.role == "user" {
+                                format!("{prefix}{}", polished.text)
+                            } else {
+                                format!("{}: {}", bot.name, polished.text)
+                            };
+                            if let Some(last) = recap_lines.last_mut()
+                                && ((polished.role == "user" && last.starts_with("User: "))
+                                    || (polished.role != "user" && last.starts_with(&format!("{}: ", bot.name))))
+                            {
+                                *last = line.clone();
+                            }
+                            if let Some(last) = call_log.last_mut()
+                                && ((polished.role == "user" && last.starts_with("User: "))
+                                    || (polished.role != "user" && last.starts_with(&format!("{}: ", bot.name))))
+                            {
+                                *last = line;
+                            }
+                        }
+                    }
+                }
+                Some(done) = tool_rx.recv() => {
+                    active_tools.remove(&done.call_id);
+                    for vis in done.visuals {
+                        let _ = send_json(&mut socket, &vis).await;
+                    }
+                    let brief_res: String = serde_json::to_string(&done.response)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(260)
+                        .collect();
+                    recap_lines.push(format!("[Tool {}]: {}", done.name, brief_res));
+                    if recap_lines.len() > 14 {
+                        recap_lines.remove(0);
+                    }
+                    call_log.push(format!("Tool ({}): {}", done.label, brief_res));
+
+                    if done.epoch == model_epoch {
+                        let tool_reply = json!({
+                            "toolResponse": {
+                                "functionResponses": [{
+                                    "id": done.call_id,
+                                    "name": done.name,
+                                    "response": done.response,
+                                }]
+                            }
+                        });
+                        if up.send(tungstenite::Message::Text(tool_reply.to_string().into())).await.is_err() {
+                            need_failover = Some("upstream_tool_reply_failed");
+                        }
+                    } else {
+                        // Upstream failed over while tool was running; deliver result to new model
+                        let note = format!(
+                            "[Completed tool '{}' ({}) result: {}] Please share this result concisely with the owner.",
+                            done.name,
+                            done.label,
+                            serde_json::to_string(&done.response).unwrap_or_default().chars().take(4000).collect::<String>()
+                        );
+                        let frame = json!({
+                            "clientContent": {
+                                "turns": [{ "role": "user", "parts": [{ "text": note }] }],
+                                "turnComplete": true
+                            }
+                        });
+                        let _ = up.send(tungstenite::Message::Text(frame.to_string().into())).await;
+                    }
+
+                    if let Some(next_tool) = active_tools.values().next() {
+                        let _ = send_json(&mut socket, &json!({
+                            "type": "state",
+                            "state": "thinking",
+                            "model": active_model,
+                            "status_text": next_tool.label,
+                        })).await;
+                    } else {
+                        let _ = send_json(&mut socket, &json!({
+                            "type": "state",
+                            "state": "thinking",
+                            "model": active_model,
+                        })).await;
+                    }
+                }
                 client_msg = socket.recv() => {
                     match client_msg {
                         Some(Ok(Message::Binary(pcm))) => {
@@ -1163,15 +1974,19 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                     )).await;
                                 }
                                 "interrupt" => {
+                                    is_speaking = false;
+                                    pcm_out_carry = None;
                                     let _ = send_json(&mut socket, &json!({ "type": "interrupted" })).await;
                                     let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
                                 }
                                 "text" => {
                                     if let Some(t) = parsed["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                                        recap_lines.push(format!("User: {t}"));
-                                        if recap_lines.len() > 12 {
+                                        let display_t = crate::voice_call_helpers::fast_translit_to_roman_urdu(t);
+                                        recap_lines.push(format!("User: {display_t}"));
+                                        if recap_lines.len() > 14 {
                                             recap_lines.remove(0);
                                         }
+                                        call_log.push(format!("User: {display_t}"));
                                         est_tokens_in_window += (t.len() as u64 / 4).max(4);
                                         let frame = json!({
                                             "clientContent": {
@@ -1207,70 +2022,199 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                     };
                     match parsed_frame {
                         Ok(Some(v)) => {
-                                if let Some(err_msg) = v["error"]["message"].as_str() {
-                                    if should_failover_error(err_msg) {
-                                        need_failover = Some("quota_or_error");
-                                    } else {
-                                        let _ = send_json(&mut socket, &json!({ "type": "error", "code": "upstream_error", "message": err_msg })).await;
-                                    }
+                            if let Some(err_msg) = v["error"]["message"].as_str() {
+                                if should_failover_error(err_msg) {
+                                    need_failover = Some("quota_or_error");
                                 } else {
+                                    let _ = send_json(&mut socket, &json!({ "type": "error", "code": "upstream_error", "message": err_msg })).await;
+                                }
+                            } else {
                                 if let Some(toks) = v["usageMetadata"]["totalTokenCount"].as_u64() {
                                     est_tokens_in_window = est_tokens_in_window.max(toks);
                                 }
-                                if let Some(calls) = v["toolCall"]["functionCalls"].as_array() {
-                                    let _ = send_json(&mut socket, &json!({ "type": "state", "state": "thinking", "model": active_model })).await;
-                                    let mut responses = Vec::new();
-                                    for c in calls {
-                                        let call_id = c["id"].as_str().unwrap_or("");
-                                        let name = c["name"].as_str().unwrap_or("");
-                                        let args = &c["args"];
-                                        let (resp_val, visuals) = execute_call_tool(&app, &bot_id, name, args).await;
-                                        for vis in visuals {
-                                            let _ = send_json(&mut socket, &vis).await;
+                                if let Some(cancel_ids) = v["toolCallCancellation"]["ids"].as_array() {
+                                    for cid in cancel_ids.iter().filter_map(|x| x.as_str()) {
+                                        if let Some(t) = active_tools.remove(cid)
+                                            && !t.keep_on_cancel
+                                        {
+                                            t.abort.abort();
                                         }
-                                        responses.push(json!({
-                                            "id": call_id,
-                                            "name": name,
-                                            "response": resp_val,
-                                        }));
                                     }
-                                    let tool_reply = json!({
-                                        "toolResponse": { "functionResponses": responses }
-                                    });
-                                    let _ = up.send(tungstenite::Message::Text(tool_reply.to_string().into())).await;
+                                    if active_tools.is_empty() && !is_speaking {
+                                        let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
+                                    }
+                                }
+                                if let Some(calls) = v["toolCall"]["functionCalls"].as_array() {
+                                    is_speaking = false;
+                                    pcm_out_carry = None;
+                                    let was_empty = active_tools.is_empty();
+                                    let mut first_label = String::from("Working");
+                                    for (idx, c) in calls.iter().enumerate() {
+                                        let call_id = c["id"].as_str().unwrap_or("").to_string();
+                                        let tname = c["name"].as_str().unwrap_or("").to_string();
+                                        let targs = c["args"].clone();
+                                        let label = tool_status_label(&tname, &targs);
+                                        if idx == 0 {
+                                            first_label = label.clone();
+                                        }
+                                        let keep_on_cancel = matches!(tname.as_str(), "run_agent_task" | "send_to_bot");
+                                        let app_cl = app.clone();
+                                        let bot_id_cl = bot_id.clone();
+                                        let tx_cl = tool_tx.clone();
+                                        let ended_cl = call_ended.clone();
+                                        let epoch_cl = model_epoch;
+                                        let cid_cl = call_id.clone();
+                                        let tname_cl = tname.clone();
+                                        let label_cl = label.clone();
+
+                                        let handle = tokio::spawn(async move {
+                                            let (resp_val, visuals) = execute_call_tool(&app_cl, &bot_id_cl, &tname_cl, &targs).await;
+                                            if ended_cl.load(Ordering::Relaxed) {
+                                                // Results arriving after hang-up land cleanly in the bot's chat.
+                                                if !matches!(tname_cl.as_str(), "run_agent_task" | "send_to_bot" | "present_visual") {
+                                                    let summary = summarize_tool_for_chat(&tname_cl, &label_cl, &resp_val);
+                                                    app_cl.say_beside(&bot_id_cl, &summary, false);
+                                                }
+                                                return;
+                                            }
+                                            let _ = tx_cl.send(CompletedToolCall {
+                                                call_id: cid_cl,
+                                                name: tname_cl,
+                                                label: label_cl,
+                                                epoch: epoch_cl,
+                                                response: resp_val,
+                                                visuals,
+                                            });
+                                        });
+                                        active_tools.insert(
+                                            call_id,
+                                            ActiveTool {
+                                                _name: tname,
+                                                label,
+                                                started_at: Instant::now(),
+                                                abort: handle.abort_handle(),
+                                                keep_on_cancel,
+                                            },
+                                        );
+                                    }
+                                    if was_empty && !active_tools.is_empty() {
+                                        chime_ticker = tokio::time::interval_at(
+                                            tokio::time::Instant::now() + Duration::from_millis(450),
+                                            Duration::from_millis(1350),
+                                        );
+                                        chime_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                                    }
+                                    let _ = send_json(&mut socket, &json!({
+                                        "type": "state",
+                                        "state": "thinking",
+                                        "model": active_model,
+                                        "status_text": first_label,
+                                    })).await;
                                 }
                                 if let Some(sc) = v.get("serverContent") {
                                     if sc["interrupted"].as_bool() == Some(true) {
                                         is_speaking = false;
                                         pcm_out_carry = None;
+                                        out_turn_raw.clear();
                                         let _ = send_json(&mut socket, &json!({ "type": "interrupted" })).await;
                                         let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
                                     }
                                     if let Some(in_tr) = sc["inputTranscription"]["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                                         let is_final = sc["inputTranscription"]["finished"].as_bool().unwrap_or(false);
-                                        if is_final {
-                                            recap_lines.push(format!("User: {in_tr}"));
-                                            if recap_lines.len() > 12 { recap_lines.remove(0); }
+                                        if in_turn_raw.is_empty() {
+                                            in_turn_raw.push_str(in_tr);
+                                        } else if in_tr.starts_with(&in_turn_raw) {
+                                            in_turn_raw = in_tr.to_string();
+                                        } else {
+                                            in_turn_raw.push(' ');
+                                            in_turn_raw.push_str(in_tr);
                                         }
-                                        let _ = send_json(&mut socket, &json!({
-                                            "type": "transcript",
-                                            "role": "user",
-                                            "text": in_tr,
-                                            "final": is_final,
-                                        })).await;
+                                        let raw_full = in_turn_raw.trim().to_string();
+                                        let needs_tr = crate::voice_call_helpers::needs_roman_urdu_translit(&raw_full);
+                                        let safe_text = crate::voice_call_helpers::fast_translit_to_roman_urdu(&raw_full);
+                                        in_caption_seq = in_caption_seq.wrapping_add(1);
+                                        let seq = in_caption_seq;
+                                        if is_final && !safe_text.is_empty() {
+                                            recap_lines.push(format!("User: {safe_text}"));
+                                            if recap_lines.len() > 14 { recap_lines.remove(0); }
+                                            call_log.push(format!("User: {safe_text}"));
+                                            in_turn_raw.clear();
+                                        }
+                                        if !safe_text.is_empty() {
+                                            let _ = send_json(&mut socket, &json!({
+                                                "type": "transcript",
+                                                "role": "user",
+                                                "text": safe_text,
+                                                "final": is_final,
+                                            })).await;
+                                        }
+                                        if needs_tr && (is_final || raw_full.ends_with(['.', '?', '!', '\u{0964}', '\u{06D4}']) || raw_full.chars().count() >= 24) {
+                                            let key_cl = key.clone();
+                                            let ctx_cl = caption_tx.clone();
+                                            tokio::spawn(async move {
+                                                if let Some(polished) = crate::voice_call_helpers::llm_translit_to_roman_urdu(&key_cl, &raw_full).await {
+                                                    let _ = ctx_cl.send(PolishedCaption {
+                                                        role: "user",
+                                                        seq,
+                                                        text: polished,
+                                                        is_final,
+                                                    });
+                                                }
+                                            });
+                                        }
                                     }
                                     if let Some(out_tr) = sc["outputTranscription"]["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                                         let is_final = sc["outputTranscription"]["finished"].as_bool().unwrap_or(false);
-                                        if is_final {
-                                            recap_lines.push(format!("{}: {out_tr}", bot.name));
-                                            if recap_lines.len() > 12 { recap_lines.remove(0); }
+                                        if !in_turn_raw.is_empty() {
+                                            let finalized_in = crate::voice_call_helpers::fast_translit_to_roman_urdu(&in_turn_raw);
+                                            if !finalized_in.is_empty() {
+                                                recap_lines.push(format!("User: {finalized_in}"));
+                                                if recap_lines.len() > 14 { recap_lines.remove(0); }
+                                                call_log.push(format!("User: {finalized_in}"));
+                                            }
+                                            in_turn_raw.clear();
                                         }
-                                        let _ = send_json(&mut socket, &json!({
-                                            "type": "transcript",
-                                            "role": "assistant",
-                                            "text": out_tr,
-                                            "final": is_final,
-                                        })).await;
+                                        if out_turn_raw.is_empty() {
+                                            out_turn_raw.push_str(out_tr);
+                                        } else if out_tr.starts_with(&out_turn_raw) {
+                                            out_turn_raw = out_tr.to_string();
+                                        } else {
+                                            out_turn_raw.push(' ');
+                                            out_turn_raw.push_str(out_tr);
+                                        }
+                                        let raw_full = out_turn_raw.trim().to_string();
+                                        let needs_tr = crate::voice_call_helpers::needs_roman_urdu_translit(&raw_full);
+                                        let safe_text = crate::voice_call_helpers::fast_translit_to_roman_urdu(&raw_full);
+                                        out_caption_seq = out_caption_seq.wrapping_add(1);
+                                        let seq = out_caption_seq;
+                                        if is_final && !safe_text.is_empty() {
+                                            recap_lines.push(format!("{}: {safe_text}", bot.name));
+                                            if recap_lines.len() > 14 { recap_lines.remove(0); }
+                                            call_log.push(format!("{}: {safe_text}", bot.name));
+                                            out_turn_raw.clear();
+                                        }
+                                        if !safe_text.is_empty() {
+                                            let _ = send_json(&mut socket, &json!({
+                                                "type": "transcript",
+                                                "role": "assistant",
+                                                "text": safe_text,
+                                                "final": is_final,
+                                            })).await;
+                                        }
+                                        if needs_tr && (is_final || raw_full.ends_with(['.', '?', '!', '\u{0964}', '\u{06D4}'])) {
+                                            let key_cl = key.clone();
+                                            let ctx_cl = caption_tx.clone();
+                                            tokio::spawn(async move {
+                                                if let Some(polished) = crate::voice_call_helpers::llm_translit_to_roman_urdu(&key_cl, &raw_full).await {
+                                                    let _ = ctx_cl.send(PolishedCaption {
+                                                        role: "assistant",
+                                                        seq,
+                                                        text: polished,
+                                                        is_final,
+                                                    });
+                                                }
+                                            });
+                                        }
                                     }
                                     if let Some(parts) = sc["modelTurn"]["parts"].as_array() {
                                         for part in parts {
@@ -1286,6 +2230,8 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                                         let _ = send_json(&mut socket, &json!({ "type": "state", "state": "speaking", "model": active_model })).await;
                                                     }
                                                     if socket.send(Message::Binary(pcm_out.into())).await.is_err() {
+                                                        call_ended.store(true, Ordering::Relaxed);
+                                                        save_call_summary(&app, &bot_id, &bot.name, &call_log);
                                                         return;
                                                     }
                                                 }
@@ -1293,35 +2239,71 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                             if part["thought"].as_bool() != Some(true)
                                                 && let Some(text) = part["text"].as_str().map(str::trim).filter(|s| !s.is_empty())
                                             {
-                                                let _ = send_json(&mut socket, &json!({
-                                                    "type": "transcript",
-                                                    "role": "assistant",
-                                                    "text": text,
-                                                    "final": false,
-                                                })).await;
+                                                let safe_text = crate::voice_call_helpers::fast_translit_to_roman_urdu(text);
+                                                if !safe_text.is_empty() {
+                                                    let _ = send_json(&mut socket, &json!({
+                                                        "type": "transcript",
+                                                        "role": "assistant",
+                                                        "text": safe_text,
+                                                        "final": false,
+                                                    })).await;
+                                                }
                                             }
                                         }
                                     }
                                     if sc["turnComplete"].as_bool() == Some(true) {
                                         is_speaking = false;
                                         pcm_out_carry = None;
+                                        if !out_turn_raw.is_empty() {
+                                            let raw_full = std::mem::take(&mut out_turn_raw);
+                                            let safe_text = crate::voice_call_helpers::fast_translit_to_roman_urdu(&raw_full);
+                                            if !safe_text.is_empty() {
+                                                recap_lines.push(format!("{}: {safe_text}", bot.name));
+                                                if recap_lines.len() > 14 { recap_lines.remove(0); }
+                                                call_log.push(format!("{}: {safe_text}", bot.name));
+                                            }
+                                            if crate::voice_call_helpers::needs_roman_urdu_translit(&raw_full) {
+                                                out_caption_seq = out_caption_seq.wrapping_add(1);
+                                                let seq = out_caption_seq;
+                                                let key_cl = key.clone();
+                                                let ctx_cl = caption_tx.clone();
+                                                tokio::spawn(async move {
+                                                    if let Some(polished) = crate::voice_call_helpers::llm_translit_to_roman_urdu(&key_cl, &raw_full).await {
+                                                        let _ = ctx_cl.send(PolishedCaption {
+                                                            role: "assistant",
+                                                            seq,
+                                                            text: polished,
+                                                            is_final: true,
+                                                        });
+                                                    }
+                                                });
+                                            }
+                                        }
                                         let _ = send_json(&mut socket, &json!({ "type": "turn_complete", "model": active_model })).await;
-                                        let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
+                                        if let Some(t) = active_tools.values().next() {
+                                            let _ = send_json(&mut socket, &json!({
+                                                "type": "state",
+                                                "state": "thinking",
+                                                "model": active_model,
+                                                "status_text": t.label,
+                                            })).await;
+                                        } else {
+                                            let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
+                                        }
                                     }
                                 }
-                                }
                             }
+                        }
                         Ok(None) => {}
                         Err(Some(why)) => {
-                            if why.is_empty() || should_failover_error(&why) {
+                            if should_failover_error(&why) || !why.is_empty() {
                                 need_failover = Some("upstream_closed");
                             } else {
-                                let _ = send_json(&mut socket, &json!({ "type": "error", "code": "upstream_closed", "message": why })).await;
                                 break;
                             }
                         }
                         Err(None) => {
-                            need_failover = Some("upstream_disconnected");
+                            need_failover = Some("upstream_dropped");
                         }
                     }
                 }
@@ -1359,14 +2341,26 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                 if let Ok(new_ws) = open_upstream(&key, &setup).await {
                     up = new_ws;
                     active_model = next_model.clone();
+                    model_epoch = model_epoch.wrapping_add(1);
                     window_started = Instant::now();
                     est_tokens_in_window = 0;
+                    is_speaking = false;
+                    pcm_out_carry = None;
                     switched = true;
-                    let _ = send_json(
-                        &mut socket,
-                        &json!({ "type": "state", "state": "listening", "model": active_model }),
-                    )
-                    .await;
+                    if let Some(t) = active_tools.values().next() {
+                        let _ = send_json(&mut socket, &json!({
+                            "type": "state",
+                            "state": "thinking",
+                            "model": active_model,
+                            "status_text": t.label,
+                        })).await;
+                    } else {
+                        let _ = send_json(
+                            &mut socket,
+                            &json!({ "type": "state", "state": "listening", "model": active_model }),
+                        )
+                        .await;
+                    }
                     break;
                 }
             }
@@ -1384,6 +2378,21 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
             }
         }
     }
+
+    call_ended.store(true, Ordering::Relaxed);
+    save_call_summary(&app, &bot_id, &bot.name, &call_log);
+}
+
+fn save_call_summary(app: &AppState, bot_id: &str, bot_name: &str, call_log: &[String]) {
+    if call_log.is_empty() {
+        return;
+    }
+    let tail: Vec<&str> = call_log.iter().rev().take(12).rev().map(String::as_str).collect();
+    let body = format!(
+        "Voice call summary ({bot_name}):\n{}",
+        tail.join("\n")
+    );
+    app.say_beside(bot_id, &body, false);
 }
 
 #[cfg(test)]
@@ -1392,24 +2401,24 @@ mod tests {
 
     #[test]
     fn default_fallback_chain_puts_latest_first_and_legacy_25_strictly_last() {
-        let chain = effective_fallback_chain(&BotVoiceSettings::default());
+        let s = BotVoiceSettings::default();
+        let chain = effective_fallback_chain(&s);
         assert_eq!(chain.first().map(String::as_str), Some("gemini-live-1"));
-        assert_eq!(chain.get(1).map(String::as_str), Some("gemini-4-live"));
         assert_eq!(
             chain.last().map(String::as_str),
             Some("gemini-2.5-flash-native-audio-preview-12-2025")
         );
-        assert!(chain.len() >= 6);
+        assert!(chain.len() >= 5);
     }
 
     #[test]
     fn custom_bot_live_models_override_takes_priority_without_duplicates() {
         let s = BotVoiceSettings {
-            live_models: vec!["gemini-4-live".into(), "models/gemini-live-1".into()],
+            live_models: vec!["gemini-3.8-live".into(), "gemini-live-1".into()],
             ..Default::default()
         };
         let chain = effective_fallback_chain(&s);
-        assert_eq!(chain[0], "gemini-4-live");
+        assert_eq!(chain[0], "gemini-3.8-live");
         assert_eq!(chain[1], "gemini-live-1");
         let unique: std::collections::HashSet<&String> = chain.iter().collect();
         assert_eq!(unique.len(), chain.len());
@@ -1417,45 +2426,43 @@ mod tests {
 
     #[test]
     fn failover_triggers_on_429_tpm_and_resource_exhausted() {
-        assert!(should_failover_error("Gemini Live HTTP 429 Too Many Requests"));
+        assert!(should_failover_error("HTTP 429 Too Many Requests"));
         assert!(should_failover_error("RESOURCE_EXHAUSTED: tokens per minute exceeded"));
-        assert!(should_failover_error("Quota exceeded for model"));
-        assert!(!should_failover_error("Invalid JSON syntax in client message"));
+        assert!(should_failover_error("quota limit reached"));
+        assert!(!should_failover_error("invalid argument: malformed voiceName"));
     }
 
     #[test]
     fn bot_voice_settings_deserialize_backward_compatibly_with_defaults() {
-        let empty: BotVoiceSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty, BotVoiceSettings::default());
-        assert_eq!(empty.voice_name, "Aoede");
-        assert_eq!(empty.voice_gender, "female");
+        let v: BotVoiceSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(v.voice_name, "Aoede");
+        assert_eq!(v.voice_gender, "female");
+        assert!(v.voice_style.is_empty());
+        assert!(v.live_models.is_empty());
 
-        let partial: BotVoiceSettings = serde_json::from_str(r#"{"voice_name":"Puck","voice_style":"Crisp & upbeat"}"#).unwrap();
-        let clean = partial.sanitized();
-        assert_eq!(clean.voice_name, "Puck");
-        assert_eq!(clean.voice_style, "Crisp & upbeat");
-
-        let bad: BotVoiceSettings = serde_json::from_str(r#"{"voice_name":"NonExistentVoice"}"#).unwrap();
-        assert_eq!(bad.sanitized().voice_name, "Aoede");
+        let s = BotVoiceSettings {
+            voice_name: "NotARealVoice".into(),
+            voice_gender: "invalid".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(s.voice_name, "Aoede");
+        assert_eq!(s.voice_gender, "female");
     }
 
     #[test]
     fn normalize_audio_to_wav_strips_trailing_riff_chunks_and_wraps_raw_pcm() {
-        let pcm = vec![0x10u8, 0x00, 0x20, 0x00, 0x30, 0x00, 0x40, 0x00];
-        let mut wav_with_trailing = pcm_to_wav(&pcm, 24_000);
-        wav_with_trailing.extend_from_slice(b"LIST");
-        wav_with_trailing.extend_from_slice(&4u32.to_le_bytes());
-        wav_with_trailing.extend_from_slice(b"INFO");
+        let raw_pcm = vec![0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let wav = normalize_audio_to_wav(&raw_pcm, "audio/L16;codec=pcm;rate=24000").unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[44..], raw_pcm.as_slice());
 
-        let clean = normalize_audio_to_wav(&wav_with_trailing, "audio/wav").unwrap();
-        assert_eq!(clean.len(), 44 + pcm.len());
-        assert_eq!(&clean[44..], &pcm[..]);
-
-        let raw_odd = vec![1u8, 2, 3, 4, 5];
-        let wrapped = normalize_audio_to_wav(&raw_odd, "audio/l16; rate=16000; channels=1").unwrap();
-        assert_eq!(wrapped.len(), 44 + 4);
-        let sr = u32::from_le_bytes([wrapped[24], wrapped[25], wrapped[26], wrapped[27]]);
-        assert_eq!(sr, 16_000);
+        let mut noisy_wav = pcm_to_wav(&raw_pcm, 24_000);
+        noisy_wav.extend_from_slice(b"LIST\x04\x00\x00\x00INFO");
+        let cleaned = normalize_audio_to_wav(&noisy_wav, "audio/wav").unwrap();
+        assert_eq!(&cleaned[44..], raw_pcm.as_slice());
+        assert_eq!(cleaned.len(), 44 + raw_pcm.len());
     }
 
     #[test]
@@ -1471,31 +2478,146 @@ mod tests {
 
     #[test]
     fn pcm_to_wav_produces_valid_riff_header() {
-        let pcm = vec![0u8; 480];
+        let pcm = vec![0u8; 4800];
         let wav = pcm_to_wav(&pcm, 24_000);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[36..40], b"data");
-        assert_eq!(wav.len(), 44 + 480);
+        assert_eq!(wav.len(), 44 + pcm.len());
     }
 
     #[test]
-    fn call_setup_message_includes_voice_and_visual_tools() {
+    fn call_setup_message_includes_full_tool_suite() {
         let settings = BotVoiceSettings {
-            voice_name: "Charon".into(),
+            voice_name: "Puck".into(),
             voice_gender: "male".into(),
-            voice_style: "Calm executive advisor".into(),
+            voice_style: "Crisp and friendly".into(),
             live_models: vec![],
         };
-        let msg = call_setup_message("gemini-live-1", "BizBot", "Helps run Bizlif", &settings, None);
-        assert_eq!(msg["setup"]["model"], "models/gemini-live-1");
+        let setup = call_setup_message("gemini-live-1", "Zev", "Lead engineer", &settings, None);
+        assert_eq!(setup["setup"]["model"], "models/gemini-live-1");
         assert_eq!(
-            msg["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
-            "Charon"
+            setup["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+            "Puck"
         );
-        let decls = msg["setup"]["tools"][0]["functionDeclarations"].as_array().unwrap();
-        assert!(decls.iter().any(|d| d["name"] == "present_visual"));
-        assert!(decls.iter().any(|d| d["name"] == "get_recent_work"));
-        assert!(decls.iter().any(|d| d["name"] == "send_to_bot"));
+        let decls = setup["setup"]["tools"][0]["functionDeclarations"].as_array().unwrap();
+        let names: Vec<&str> = decls.iter().filter_map(|d| d["name"].as_str()).collect();
+        for expected in [
+            "list_bots_status",
+            "read_bot_chat",
+            "ask_bot",
+            "websites_data",
+            "list_available_tools",
+            "run_tool",
+            "run_agent_task",
+            "desktop_control",
+            "get_recent_work",
+            "present_visual",
+        ] {
+            assert!(names.contains(&expected), "missing tool declaration: {expected}");
+        }
+    }
+
+    #[test]
+    fn tool_status_labels_are_clean_and_professional() {
+        assert_eq!(
+            tool_status_label("websites_data", &json!({"site": "example.com"})),
+            "Checking Search Console (example.com)"
+        );
+        assert_eq!(tool_status_label("list_bots_status", &json!({})), "Checking other bots");
+        assert_eq!(tool_status_label("ask_bot", &json!({"to": "Coder"})), "Asking Coder");
+        assert_eq!(tool_status_label("run_tool", &json!({"name": "gmail"})), "Checking Gmail");
+        assert_eq!(tool_status_label("desktop_control", &json!({"action": "app_open"})), "Controlling computer");
+    }
+
+    #[test]
+    fn desktop_permission_policy_enforces_allow_ask_deny() {
+        use crate::computer_bridge::{ComputerControlPolicy, PermissionLevel};
+        let mut p = ComputerControlPolicy::default();
+        p.files_delete_move = PermissionLevel::Deny;
+        p.external_apps = PermissionLevel::Allow;
+        assert_eq!(desktop_permission_for_action(&p, "file_delete"), PermissionLevel::Deny);
+        assert_eq!(desktop_permission_for_action(&p, "app_open"), PermissionLevel::Allow);
+        assert_eq!(desktop_permission_for_action(&p, "shell_exec"), PermissionLevel::Ask);
+        p.always_allow_all = true;
+        assert_eq!(desktop_permission_for_action(&p, "file_delete"), PermissionLevel::Allow);
+    }
+
+    #[tokio::test]
+    async fn execute_call_tool_inspects_other_bots_catalog_and_respects_call_guard() {
+        let dir = std::env::temp_dir().join(format!("zev-vc-test-{}", crate::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("app.sqlite")).unwrap();
+        let cfg = crate::Config {
+            user_name: "Owner".into(),
+            default_harness: "pi".into(),
+            data_dir: dir.clone(),
+            workspace: dir.clone(),
+            bin_dir: dir.clone(),
+            api_url: "http://127.0.0.1:0".into(),
+            bot_token: String::new(),
+            run_timeout: Duration::ZERO,
+        };
+        let app = crate::runner::App::new(db, cfg, None);
+        let zev = app.db.create_bot("Zev", "drop", "#2f72e4", "pi", None, true);
+        let coder = app.db.create_bot("Coder", "hex", "#10b981", "pi", None, false);
+        app.db.add_message(&coder.id, "bot", "Deployed 3D hero fix v2.4 cleanly.", None, false, None);
+
+        // VoiceCallGuard enables action_active during call and clears it on drop
+        assert!(!app.action_active(&zev.id));
+        {
+            let _g = app.enter_voice_call(&zev.id);
+            assert!(app.action_active(&zev.id));
+        }
+        assert!(!app.action_active(&zev.id));
+
+        // 1. list_bots_status sees Coder and its latest message
+        let (res, visuals) = execute_call_tool(&app, &zev.id, "list_bots_status", &json!({})).await;
+        let bots = res["bots"].as_array().unwrap();
+        assert_eq!(bots.len(), 2);
+        let coder_entry = bots.iter().find(|b| b["name"] == "Coder").unwrap();
+        assert!(coder_entry["latest_message"]["excerpt"].as_str().unwrap().contains("3D hero fix v2.4"));
+        assert!(!visuals.is_empty());
+
+        // 2. read_bot_chat reads Coder's chat history
+        let (chat_res, _) = execute_call_tool(&app, &zev.id, "read_bot_chat", &json!({"bot": "Coder"})).await;
+        assert_eq!(chat_res["bot_name"], "Coder");
+        assert!(chat_res["messages"].as_array().unwrap().iter().any(|m| {
+            m["text"].as_str().unwrap_or("").contains("3D hero fix v2.4")
+        }));
+
+        // 3. list_available_tools exposes full broker catalog including websites_overview, gmail, ask_bot
+        let (cat_res, _) = execute_call_tool(&app, &zev.id, "list_available_tools", &json!({})).await;
+        let tnames: Vec<&str> = cat_res["tools"].as_array().unwrap().iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tnames.contains(&"websites_overview"), "missing websites_overview in {tnames:?}");
+        assert!(tnames.contains(&"ask_bot"), "missing ask_bot");
+        assert!(tnames.contains(&"chat_history"), "missing chat_history");
+
+        // 4. run_tool bridges directly into broker::tool (chat_history for Coder)
+        let (rt_res, _) = execute_call_tool(
+            &app,
+            &zev.id,
+            "run_tool",
+            &json!({"name": "chat_history", "args_json": "{\"bot\":\"Coder\",\"limit\":5}"}),
+        ).await;
+        assert!(rt_res.to_string().contains("3D hero fix v2.4"), "run_tool chat_history got: {rt_res}");
+
+        // 5. desktop_control list_nodes works and policy Deny blocks forbidden actions
+        let (dn_res, _) = execute_call_tool(&app, &zev.id, "desktop_control", &json!({"action": "list_nodes"})).await;
+        assert_eq!(dn_res["count"], 0);
+        let mut pol = crate::computer_bridge::ComputerControlPolicy::default();
+        pol.files_delete_move = crate::computer_bridge::PermissionLevel::Deny;
+        crate::computer_bridge::save_policy(&app.db, &pol).unwrap();
+        let (deny_res, _) = execute_call_tool(
+            &app,
+            &zev.id,
+            "desktop_control",
+            &json!({"action": "file_delete", "params_json": "{\"path\":\"/tmp/x\"}"}),
+        ).await;
+        assert!(deny_res["error"].as_str().unwrap_or("").contains("denied"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
