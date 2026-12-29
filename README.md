@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/hero.png" alt="ZevBot open-source self-hosted AI agent platform: a personal AI agent team with memory, its own computer, Android and desktop apps, and live voice calls" width="100%">
+  <img src="docs/images/hero.png" alt="ZevBot open-source self-hosted AI agents: your own team of bots on your own server, any AI model" width="100%">
 </p>
 
 # ZevBot: open-source, self-hosted AI agents
@@ -16,6 +16,15 @@ ZevBot is also an **AI content factory**: articles, social posts, video, website
 
 Keys, chats, memories, and files stay on your machine. You choose the AI model. You own the data.
 
+<p align="center">
+  <img src="docs/images/card-team.png" alt="Multi-agent AI team: ZevBot passes work to Writer, Video, Social, and Research bots" width="49%">
+  <img src="docs/images/card-memory.png" alt="Self-hosted AI assistant memory in plain text you can read and change" width="49%">
+  <img src="docs/images/card-routines.png" alt="AI automation routines that run on a schedule and can be switched off" width="49%">
+  <img src="docs/images/card-articles.png" alt="AI content factory articles published, scheduled, and saved as drafts" width="49%">
+  <img src="docs/images/card-ads.png" alt="Ad results with change requests that wait for owner approval" width="49%">
+  <img src="docs/images/card-control.png" alt="Owner approval cards and a password vault the AI model never sees" width="49%">
+</p>
+
 ## Why run ZevBot on your own server
 
 - **Open source.** MIT license. Read the code, run it, and change it.
@@ -27,10 +36,6 @@ Keys, chats, memories, and files stay on your machine. You choose the AI model. 
 A hosted assistant such as Grok Bot lives on someone else’s servers. ZevBot is the self-hosted path: your hardware, your accounts, your rules.
 
 ## What it does
-
-<p align="center">
-  <img src="docs/images/feature-overview.png" alt="ZevBot feature overview: multi-agent team, own computer, Content Studio, articles, social media automation, video, Android app, desktop apps, live voice calls, routines, ads, and private data" width="100%">
-</p>
 
 - **Ready-made bots.** Add a Writer, Video Editor, Social Manager, Researcher, or Inbox Assistant in one tap. Save your own bots as files and share them.
 - **Multi-agent team.** Tell ZevBot what you need. It passes work to the right teammate and brings the result back.
@@ -51,15 +56,12 @@ A hosted assistant such as Grok Bot lives on someone else’s servers. ZevBot is
 A new ZevBot is empty. Every website, account, and key in it is one that you connect: [Using ZevBot](docs/using-zevbot.md) shows how.
 
 <p align="center">
-  <img src="docs/images/card-team.png" alt="Multi-agent AI team: ZevBot passes work to Writer, Video, Social, and Research bots" width="49%">
-  <img src="docs/images/card-memory.png" alt="Self-hosted AI assistant memory in plain text you can read and change" width="49%">
-  <img src="docs/images/card-routines.png" alt="AI automation routines that run on a schedule and can be switched off" width="49%">
-  <img src="docs/images/card-articles.png" alt="AI content factory articles published, scheduled, and saved as drafts" width="49%">
-  <img src="docs/images/card-ads.png" alt="Ad results with change requests that wait for owner approval" width="49%">
-  <img src="docs/images/card-control.png" alt="Owner approval cards and a password vault the AI model never sees" width="49%">
   <img src="docs/images/card-android.png" alt="ZevBot Android app for chat, live calls, dictation, and notifications" width="49%">
   <img src="docs/images/card-desktop.png" alt="ZevBot native desktop apps for macOS and Windows with a floating bot avatar" width="49%">
   <img src="docs/images/card-calls.png" alt="Live voice calls with a ZevBot personal AI agent" width="49%">
+  <img src="docs/images/card-studio.png" alt="Content Studio for reels, brand editing styles, and the social planner" width="49%">
+  <img src="docs/images/card-voice.png" alt="Voice typing in ZevBot chat, with Roman Urdu for Urdu and Hindi dictation" width="49%">
+  <img src="docs/images/card-storage.png" alt="ZevBot file storage on the server, or Backblaze B2 and Wasabi for large media" width="49%">
 </p>
 
 ## AI content factory
