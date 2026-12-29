@@ -22,8 +22,8 @@ class AppDelegate: FlutterAppDelegate {
     }
 
     override func applicationWillTerminate(_ notification: Notification) {
+        // FlutterAppDelegate has no such method: calling super here stops the app from quitting.
         agentProcess?.terminate()
-        super.applicationWillTerminate(notification)
     }
 
     private func setupMenuBarItem() {

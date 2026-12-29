@@ -68,6 +68,9 @@ jobs:
           pgrep -x ZevBot
           curl -fsS http://127.0.0.1:47821/status
           screencapture -x screen.png || true
+          osascript -e 'quit app id "com.zevbot.desktop"'
+          sleep 3
+          if pgrep -x ZevBot || pgrep -x zev-desktop-agent; then echo "It did not quit"; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:
