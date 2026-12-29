@@ -124,7 +124,8 @@ class _LiveCallScreenState extends State<LiveCallScreen> with TickerProviderStat
     if (call.method == 'onMicChunk' && call.arguments is Uint8List) {
       final bytes = call.arguments as Uint8List;
       if (!_muted && _ws != null && _ws!.readyState == WebSocket.open) {
-        _ws!.add(jsonEncode({'type': 'audio', 'data': base64Encode(bytes)}));
+        // The call socket takes microphone PCM as binary frames (same as the web client).
+        _ws!.add(bytes);
       }
       if (bytes.length >= 64 && mounted && _state == 'listening') {
         var sum = 0;
@@ -185,6 +186,14 @@ class _LiveCallScreenState extends State<LiveCallScreen> with TickerProviderStat
   }
 
   void _handleServerMessage(dynamic raw) {
+    // Bot speech arrives as binary 24 kHz PCM16 frames.
+    if (raw is List<int>) {
+      if (raw.isNotEmpty) {
+        final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
+        _audioChannel.invokeMethod('playPcm24k', {'bytes': bytes}).catchError((_) {});
+      }
+      return;
+    }
     if (raw is! String) return;
     Map<String, dynamic> msg;
     try {

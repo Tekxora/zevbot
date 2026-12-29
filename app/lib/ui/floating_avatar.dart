@@ -785,7 +785,7 @@ class _CompactPopupLiveCallState extends State<_CompactPopupLiveCall> with Singl
     _pulseCtrl.dispose();
     if (!_isPreview) {
       _audioChannel.setMethodCallHandler(null);
-      _audioChannel.invokeMethod('stop').catchError((_) {});
+      _audioChannel.invokeMethod('stopCall').catchError((_) {});
       _ws?.close().catchError((_) {});
     }
     super.dispose();
@@ -804,7 +804,7 @@ class _CompactPopupLiveCallState extends State<_CompactPopupLiveCall> with Singl
   Future<void> _start() async {
     try {
       final botId = '${widget.bot['id'] ?? ''}';
-      final u = widget.store.api.resolve('/api/bots/${Uri.encodeComponent(botId)}/call');
+      final u = widget.store.api.resolve('/api/voice/call?bot_id=${Uri.encodeQueryComponent(botId)}');
       final wsUri = u.replace(scheme: u.scheme == 'https' ? 'wss' : 'ws');
       final ws = await WebSocket.connect(
         wsUri.toString(),
@@ -818,12 +818,12 @@ class _CompactPopupLiveCallState extends State<_CompactPopupLiveCall> with Singl
       _clock = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() => _seconds++);
       });
-      await _audioChannel.invokeMethod('start').catchError((_) {});
+      await _audioChannel.invokeMethod('startCall').catchError((_) {});
       ws.listen(
         (raw) {
           if (!mounted) return;
           if (raw is List<int>) {
-            _audioChannel.invokeMethod('playPcm24k', Uint8List.fromList(raw)).catchError((_) {});
+            _audioChannel.invokeMethod('playPcm24k', {'bytes': Uint8List.fromList(raw)}).catchError((_) {});
             if (_state != 'speaking') setState(() => _state = 'speaking');
             return;
           }
@@ -1058,7 +1058,7 @@ class _CompactPopupLiveCallState extends State<_CompactPopupLiveCall> with Singl
                 icon: ZIcons.stop,
                 label: 'Interrupt',
                 onTap: () {
-                  _audioChannel.invokeMethod('clearPlayback').catchError((_) {});
+                  _audioChannel.invokeMethod('flushPlayback').catchError((_) {});
                   _ws?.add(jsonEncode({'type': 'interrupt'}));
                   setState(() => _state = 'listening');
                 },
