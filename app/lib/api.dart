@@ -102,16 +102,43 @@ class ZevApi implements Backend {
         if (session != null) 'Cookie': '$sessionName=$session',
       };
 
-  static Future<String?> savedServer(FlutterSecureStorage storage) => storage.read(key: _serverKey);
+  // The Mac keychain asks before a new build of the app may read what an older one saved. If that
+  // is refused, or cannot be asked now, the owner signs in again instead of facing an empty app.
+  static Future<String?> _saved(FlutterSecureStorage storage, String key) async {
+    try {
+      return await storage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _save(FlutterSecureStorage storage, String key, String value) async {
+    try {
+      await storage.write(key: key, value: value);
+    } catch (_) {
+      try {
+        await storage.delete(key: key);
+        await storage.write(key: key, value: value);
+      } catch (_) {} // Signed in for as long as the app is open.
+    }
+  }
+
+  static Future<void> _forget(FlutterSecureStorage storage, String key) async {
+    try {
+      await storage.delete(key: key);
+    } catch (_) {}
+  }
+
+  static Future<String?> savedServer(FlutterSecureStorage storage) => _saved(storage, _serverKey);
 
   static Future<ZevApi> open(String server, FlutterSecureStorage storage) async {
-    await storage.write(key: _serverKey, value: server);
-    return ZevApi(server, storage, session: await storage.read(key: _sessionKey));
+    if (await _saved(storage, _serverKey) != server) await _save(storage, _serverKey, server);
+    return ZevApi(server, storage, session: await _saved(storage, _sessionKey));
   }
 
   Future<void> forgetServer() async {
-    await _storage.delete(key: _serverKey);
-    await _storage.delete(key: _sessionKey);
+    await _forget(_storage, _serverKey);
+    await _forget(_storage, _sessionKey);
   }
 
   /// Step 1: username or email and password. Returns the server's answer:
@@ -137,7 +164,7 @@ class ZevApi implements Backend {
 
   Future<void> _clearSession() async {
     session = null;
-    await _storage.delete(key: _sessionKey);
+    await _forget(_storage, _sessionKey);
   }
 
   Future<HttpClientRequest> _open(String method, String path) async {
@@ -163,7 +190,7 @@ class ZevApi implements Backend {
           await _clearSession();
         } else {
           session = c.value;
-          await _storage.write(key: _sessionKey, value: c.value);
+          await _save(_storage, _sessionKey, c.value);
         }
       } else if (c.name == challengeName) {
         _challenge = (c.value.isEmpty || c.maxAge == 0) ? null : c.value;

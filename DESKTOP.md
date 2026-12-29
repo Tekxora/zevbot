@@ -66,7 +66,7 @@ The app has no Apple certificate, so macOS stops it the first time. Open it once
 2. Click **Open Settings** next to **Accessibility** and enable **ZevBot** (required for mouse, keyboard, and controlling external apps).
 3. Click **Open Settings** next to **Screen Recording** and enable **ZevBot** (required for screenshots).
 4. Grant **Microphone** permission when prompted, for voice typing and Gemini Live Voice Calls.
-5. The app is not signed by Apple, so macOS asks for steps 2 and 3 again after each update.
+5. The app is not signed by Apple, so macOS asks for steps 2 and 3 again after each update, and once whether the new version may read the saved login (choose **Always Allow**).
 
 ### Windows
 - No special OS privacy toggles are required beyond allowing Microphone access in Windows Privacy Settings for Gemini Live Voice Calls.
