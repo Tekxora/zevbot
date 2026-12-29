@@ -8,7 +8,7 @@ Thank you for helping. Small, focused pull requests are the easiest to take.
 
 ```sh
 cargo test                       # the server
-cd app && flutter analyze && flutter test   # the Android app
+cd app && flutter analyze && flutter test   # the Android and desktop apps
 ```
 
 Some server tests need Linux with bubblewrap. GitHub runs all of them on your pull request.
