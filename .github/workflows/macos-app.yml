@@ -19,10 +19,12 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26 # the video plugin needs Xcode 26
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      - name: Xcode 26, which the video plugin needs
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.50.3"
