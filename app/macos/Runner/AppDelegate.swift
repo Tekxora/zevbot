@@ -17,6 +17,10 @@ class AppDelegate: FlutterAppDelegate {
         return false
     }
 
+    override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        return true
+    }
+
     override func applicationWillTerminate(_ notification: Notification) {
         agentProcess?.terminate()
         super.applicationWillTerminate(notification)
