@@ -7,6 +7,7 @@ import FlutterMacOS
 class DesktopChannel {
     private let desktopCh: FlutterMethodChannel
     private let audioCh: FlutterMethodChannel
+    private let voiceTyping: VoiceTyping
     private weak var window: MainFlutterWindow?
 
     private var audioEngine: AVAudioEngine?
@@ -18,6 +19,8 @@ class DesktopChannel {
         self.window = window
         self.desktopCh = FlutterMethodChannel(name: "com.zevbot.app/desktop", binaryMessenger: messenger)
         self.audioCh = FlutterMethodChannel(name: "com.zevbot.app/live_call_audio", binaryMessenger: messenger)
+
+        self.voiceTyping = VoiceTyping(messenger: messenger)
 
         desktopCh.setMethodCallHandler { [weak self] call, result in
             guard let self = self, let win = self.window else {
@@ -31,6 +34,14 @@ class DesktopChannel {
                 result(true)
             case "enterFloatingAvatarMode":
                 win.enterFloatingAvatarMode(x: args["x"] as? Double, y: args["y"] as? Double)
+                result(true)
+            case "startWindowDrag":
+                if let event = NSApp.currentEvent, event.type == .leftMouseDragged || event.type == .leftMouseDown {
+                    win.performDrag(with: event)
+                }
+                result(true)
+            case "zoomWindow":
+                win.performZoom(nil)
                 result(true)
             case "restoreMainWindow":
                 win.restoreMainWindow()
@@ -46,6 +57,12 @@ class DesktopChannel {
                 let urlStr = kind == "screen_recording"
                     ? "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
                     : "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                // Asking puts ZevBot in that list, so the owner only has to switch it on.
+                if kind == "screen_recording" {
+                    CGRequestScreenCaptureAccess()
+                } else {
+                    _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                }
                 if let url = URL(string: urlStr) {
                     NSWorkspace.shared.open(url)
                 }
@@ -111,30 +128,18 @@ class DesktopChannel {
         if let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true) {
             engine.connect(player, to: engine.mainMixerNode, format: outFormat)
         }
-        let input = engine.inputNode
-        let hwFormat = input.outputFormat(forBus: 0)
-        if let target16k = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true),
-           let converter = AVAudioConverter(from: hwFormat, to: target16k) {
-            input.installTap(onBus: 0, bufferSize: 1600, format: hwFormat) { [weak self] buf, _ in
-                guard let self = self, !self.muted else { return }
-                let cap = AVAudioFrameCount(Double(buf.frameLength) * (16000.0 / hwFormat.sampleRate)) + 16
-                guard let outBuf = AVAudioPCMBuffer(pcmFormat: target16k, frameCapacity: cap) else { return }
-                var err: NSError?
-                converter.convert(to: outBuf, error: &err) { _, status in
-                    status.pointee = .haveData
-                    return buf
-                }
-                if err == nil, let ch = outBuf.int16ChannelData {
-                    let byteCount = Int(outBuf.frameLength) * 2
-                    let data = Data(bytes: ch[0], count: byteCount)
-                    DispatchQueue.main.async {
-                        self.audioCh.invokeMethod("onMicChunk", arguments: FlutterStandardTypedData(bytes: data))
-                    }
-                }
+        try? MicTap.install(on: engine) { [weak self] pcm, _ in
+            guard let self = self, !self.muted else { return }
+            DispatchQueue.main.async {
+                self.audioCh.invokeMethod("onMicChunk", arguments: FlutterStandardTypedData(bytes: pcm))
             }
         }
-        try? engine.start()
-        player.play()
+        do {
+            try engine.start()
+            player.play()
+        } catch {
+            NSLog("ZevBot call audio did not start: \(error)")
+        }
         audioEngine = engine
         playerNode = player
     }
@@ -145,7 +150,7 @@ class DesktopChannel {
         let frames = UInt32(data.count / 2)
         guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames), let dst = buf.int16ChannelData else { return }
         buf.frameLength = frames
-        data.copyBytes(to: UnsafeMutableBufferPointer(start: dst[0], count: Int(frames)))
+        _ = data.copyBytes(to: UnsafeMutableBufferPointer(start: dst[0], count: Int(frames)))
         player.scheduleBuffer(buf, completionHandler: nil)
         if !player.isPlaying { player.play() }
     }

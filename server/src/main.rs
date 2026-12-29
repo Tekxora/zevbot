@@ -305,6 +305,7 @@ async fn serve() {
     ai::start_refresh(app.clone());
     runner::watch_runs(app.clone());
     agents::start_ticker(app.clone());
+    computer_bridge::start(&app.db);
     colab::start(app.clone());
     limits::start(app.clone());
     about::start(app.clone());

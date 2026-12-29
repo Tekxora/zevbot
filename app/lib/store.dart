@@ -244,7 +244,8 @@ class Store extends ChangeNotifier {
     enforcedActions = state['enforcedActions'] == true;
     bots = asList(state['bots']);
     sections = asList(state['sections']);
-    if (refresh) await Future.wait(messages.keys.toList().map(fetchMessages));
+    // The other chats read so far are fetched afresh when they are opened.
+    if (refresh && bot(activeId) != null && messages.containsKey(activeId)) await fetchMessages(activeId!);
     if (autoOpen) activeId ??= prefs?.getString('activeBot');
     if (activeId != null && bot(activeId) == null && !autoOpen) activeId = null;
     loaded = true;
@@ -406,6 +407,8 @@ class Store extends ChangeNotifier {
     _tick?.cancel();
     _tick = null;
     _retry?.cancel();
+    _draftTimer?.cancel();
+    _draftTimer = null;
   }
 
   void connect({bool refetch = false}) {
@@ -489,6 +492,9 @@ class Store extends ChangeNotifier {
   void resumed() {
     foreground = true;
     if (!loaded || loginEnded) return;
+    // Only the focus was elsewhere, as with every click on another window of a computer: the live
+    // connection went on, so there is nothing to fetch.
+    if (_hiddenAt == null) return _reconnectIfStale();
     workspaceTick.value++;
     resync();
     if (_hiddenAt != null && DateTime.now().difference(_hiddenAt!) > const Duration(seconds: 5)) {
@@ -497,6 +503,16 @@ class Store extends ChangeNotifier {
       _reconnectIfStale();
     }
     _hiddenAt = null;
+  }
+
+  static const _draftPace = Duration(milliseconds: 100);
+  DateTime _draftShown = DateTime(2000);
+  Timer? _draftTimer;
+  void _showDraft() {
+    _draftTimer?.cancel();
+    _draftTimer = null;
+    _draftShown = DateTime.now();
+    notifyListeners();
   }
 
   void handleEvent(Json e) {
@@ -552,6 +568,15 @@ class Store extends ChangeNotifier {
         } else {
           drafts[id] = text;
         }
+        if (id != activeId) return;
+        // Words arrive faster than anyone reads; the screen follows ten times a second.
+        final since = DateTime.now().difference(_draftShown);
+        if (since < _draftPace) {
+          _draftTimer ??= Timer(_draftPace - since, _showDraft);
+        } else {
+          _showDraft();
+        }
+        return;
       case 'status':
         final b = bot(e['botId'] as String?);
         final working = e['working'] == true;

@@ -227,6 +227,8 @@ pub enum Action {
     Database,
     /// A host (root) command that can change the server.
     Server,
+    /// An action on the owner's own computer; Settings, Computer Control decides, never a card.
+    Computer,
 }
 
 impl Action {
@@ -241,6 +243,7 @@ impl Action {
             Self::Login => "login_approval_policy",
             Self::Database => "database_approval_policy",
             Self::Server => "server_change_approval",
+            Self::Computer => "desktop_action_approval",
         }
     }
 
@@ -255,6 +258,7 @@ impl Action {
             Self::Login => "login",
             Self::Database => "database",
             Self::Server => "server",
+            Self::Computer => "computer",
         }
     }
 }
@@ -1691,7 +1695,7 @@ impl App {
         detail: Option<&str>,
     ) -> bool {
         // A server command that could not be undone asks every time, whatever is allowed.
-        let every_time = matches!(action, Action::Server) && detail.is_some_and(|d| d.contains(crate::server_guard::EVERY_TIME));
+        let every_time = matches!(action, Action::Computer) || matches!(action, Action::Server) && detail.is_some_and(|d| d.contains(crate::server_guard::EVERY_TIME));
         match self.db.permission(action.key(), "ask").as_str() {
             "allow" if !every_time => return self.action_active(bot),
             "deny" => return false,

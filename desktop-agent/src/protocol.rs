@@ -72,7 +72,9 @@ pub enum DesktopAction {
         to_y: i32,
     },
     MouseScroll {
+        #[serde(default)]
         dx: i32,
+        #[serde(default)]
         dy: i32,
     },
     KeyboardType {

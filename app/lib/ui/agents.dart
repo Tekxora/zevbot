@@ -9,32 +9,43 @@ import '../theme.dart';
 /// The right end of the chat header: sub-agents (ADR 0043) and the bot's computer in one glass
 /// capsule. The sub-agents icon is always there; a count shows while work runs beside the chat.
 class HeaderTools extends StatelessWidget {
-  const HeaderTools({super.key, required this.store, required this.onComputer});
+  const HeaderTools({super.key, required this.store, required this.onComputer, this.flat = false});
   final Store store;
   final VoidCallback onComputer;
+
+  /// Plain small buttons in the computer app's header bar.
+  final bool flat;
   static const width = 92.0;
 
   @override
-  Widget build(BuildContext context) => Glass(
-    width: width,
-    height: 46,
-    child: Row(
+  Widget build(BuildContext context) {
+    final row = Row(
+      mainAxisSize: flat ? MainAxisSize.min : MainAxisSize.max,
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
-        AgentsButton(store: store),
-        Pressable(
-          onTap: onComputer,
-          semantics: "Bot's computer",
-          child: SizedBox(width: 42, height: 46, child: Center(child: ZIcon(ZIcons.screen, size: 21))),
+        AgentsButton(store: store, flat: flat),
+        Tooltip(
+          message: flat ? "Bot's computer" : '',
+          child: Pressable(
+            onTap: onComputer,
+            semantics: "Bot's computer",
+            child: SizedBox(
+              width: flat ? 34 : 42,
+              height: flat ? 34 : 46,
+              child: Center(child: ZIcon(ZIcons.screen, size: flat ? 17 : 21, color: flat ? Z.textDim : null)),
+            ),
+          ),
         ),
       ],
-    ),
-  );
+    );
+    return flat ? row : Glass(width: width, height: 46, child: row);
+  }
 }
 
 class AgentsButton extends StatelessWidget {
-  const AgentsButton({super.key, required this.store});
+  const AgentsButton({super.key, required this.store, this.flat = false});
   final Store store;
+  final bool flat;
 
   @override
   Widget build(BuildContext context) {
@@ -45,7 +56,11 @@ class AgentsButton extends StatelessWidget {
         Pressable(
           onTap: () => showAgents(context, store),
           semantics: n == 0 ? 'Sub-agents' : '$n working beside this chat',
-          child: SizedBox(width: 42, height: 46, child: Center(child: ZIcon(ZIcons.agents, size: 21, color: n == 0 ? null : Z.accentFill))),
+          child: SizedBox(
+            width: flat ? 34 : 42,
+            height: flat ? 34 : 46,
+            child: Center(child: ZIcon(ZIcons.agents, size: flat ? 17 : 21, color: n > 0 ? Z.accentFill : (flat ? Z.textDim : null))),
+          ),
         ),
         if (n > 0) Positioned(
           right: 1,

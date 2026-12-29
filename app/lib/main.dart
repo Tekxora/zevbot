@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
-import 'glass.dart';
 import 'markdown.dart';
 import 'notify.dart';
 import 'store.dart';
@@ -322,6 +321,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   }
 
   Future<void> _syncPushService() async {
+    unawaited(DesktopController.instance.pairAgent(widget.api.server, widget.api.authHeaders['Cookie'] ?? ''));
     await Notifier.instance.syncConfig(
       baseUrl: widget.api.server,
       sessionCookie: widget.api.session,
@@ -346,6 +346,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   void _changed() {
     if (store.loginEnded && !_ending) {
       _ending = true;
+      unawaited(DesktopController.instance.unpairAgent());
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         Navigator.of(context).popUntil((r) => r.isFirst);
@@ -489,6 +490,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
   Future<void> _logout() async {
     _ending = true;
     store.stop();
+    await DesktopController.instance.unpairAgent();
     await Notifier.instance.clearSession(widget.prefs);
     forgetPages();
     await widget.api.logout();
@@ -633,49 +635,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
 
   Widget _wide(Widget list, Widget chat, Widget panel) => Row(
     children: [
-      AnimatedSize(
-        duration: const Duration(milliseconds: 170),
-        curve: Z.ease,
-        alignment: Alignment.centerLeft,
-        child: _sidebarCollapsed
-            ? const SizedBox(width: 0)
-            : DesktopSidebar(
-                store: store,
-                tab: _tab,
-                onTab: _setTab,
-                onOpenBot: _open,
-                onNewBot: _newBot,
-                onApps: _apps,
-                onSettings: _openSettings,
-                onNotifications: _notifications,
-                onLogout: _logout,
-                usageLabel: _usageLabel,
-                onCollapse: () => setState(() => _sidebarCollapsed = true),
-              ),
+      RepaintBoundary(
+        child: DesktopSidebar(
+          store: store,
+          tab: _tab,
+          onTab: _setTab,
+          onOpenBot: _open,
+          onNewBot: _newBot,
+          onApps: _apps,
+          onSettings: _openSettings,
+          onNotifications: _notifications,
+          onLogout: _logout,
+          usageLabel: _usageLabel,
+          collapsed: _sidebarCollapsed,
+          onCollapse: () => setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+        ),
       ),
       Expanded(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: _tab != 0 ? list : chat,
-            ),
-            if (_sidebarCollapsed)
-              Positioned(
-                top: 16,
-                left: 14,
-                child: Tooltip(
-                  message: 'Show sidebar',
-                  waitDuration: const Duration(milliseconds: 350),
-                  child: GlassIconButton(
-                    icon: ZIcons.sidebar,
-                    label: 'Show sidebar',
-                    size: 38,
-                    iconSize: 18,
-                    onTap: () => setState(() => _sidebarCollapsed = false),
-                  ),
-                ),
-              ),
-          ],
+        // Phone-sized text looks oversized a desk's distance away.
+        child: MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: DesktopController.instance.isDesktop ? const TextScaler.linear(.9) : null),
+          child: _tab != 0 ? list : chat,
         ),
       ),
       if (_tab == 0)

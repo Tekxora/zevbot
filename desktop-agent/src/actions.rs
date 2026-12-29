@@ -1,5 +1,7 @@
 //! Cross-platform OS-level computer-control action executor gated by ComputerControlPolicy.
 
+#[cfg(target_os = "macos")]
+use crate::mac;
 use crate::policy::{ComputerControlPolicy, PolicyDecision};
 use crate::protocol::DesktopAction;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -249,10 +251,18 @@ async fn run_cmd(program: &str, args: &[&str], timeout_secs: u64) -> Result<(i32
 async fn app_open(app: &str, args: &[String]) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
+        // Links and files go to the app to open; anything else is a command-line option for it.
+        let (open, options): (Vec<&String>, Vec<&String>) =
+            args.iter().partition(|a| !a.starts_with('-') && (a.contains("://") || Path::new(a).exists()));
         let mut cmd = Command::new("open");
-        cmd.arg("-a").arg(app);
-        if !args.is_empty() {
-            cmd.arg("--args").args(args);
+        if app.contains("://") || app.starts_with('/') && !app.ends_with(".app") {
+            cmd.arg(app);
+        } else {
+            cmd.arg("-a").arg(app);
+        }
+        cmd.args(open);
+        if !options.is_empty() {
+            cmd.arg("--args").args(options);
         }
         return match cmd.output().await {
             Ok(o) if o.status.success() => ActionOutcome::ok(json!({ "opened": app })),
@@ -293,9 +303,7 @@ async fn app_open(app: &str, args: &[String]) -> ActionOutcome {
 async fn app_focus(app: &str) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let escaped = app.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], " ");
-        let script = format!("tell application \"{escaped}\" to activate");
-        return match run_cmd("osascript", &["-e", &script], 10).await {
+        return match run_cmd("open", &["-a", app], 10).await {
             Ok((0, _, _)) => ActionOutcome::ok(json!({ "focused": app })),
             Ok((_, _, err)) => ActionOutcome::err("app_error", err.trim()),
             Err(e) => ActionOutcome::err("app_error", e),
@@ -394,20 +402,71 @@ async fn app_list_running() -> ActionOutcome {
 }
 
 async fn screen_capture(display: Option<u32>) -> ActionOutcome {
+    #[cfg(target_os = "macos")]
+    return mac_screen(display.unwrap_or(1).max(1)).await;
+    #[cfg(not(target_os = "macos"))]
+    other_screen(display).await
+}
+
+/// A small JPEG whose pixels the mouse actions understand: a Retina screenshot is over 5 MB and
+/// its pixels are not the points the mouse uses.
+#[cfg(target_os = "macos")]
+async fn mac_screen(display: u32) -> ActionOutcome {
+    if !mac::can_see_screen() {
+        return needs_grant("Screen Recording");
+    }
+    let screens = mac::displays();
+    if screens.is_empty() {
+        return ActionOutcome::err("capture_error", "The computer's screen is asleep. The owner has to wake it first.");
+    }
+    let Some(screen) = screens.get(display as usize - 1) else {
+        return ActionOutcome::err("invalid_args", format!("There are {} screens", screens.len()));
+    };
+    let dir = std::env::temp_dir();
+    let id = format!("zev-shot-{}-{}", std::process::id(), chrono::Utc::now().timestamp_micros());
+    let (png, jpg) = (dir.join(format!("{id}.png")), dir.join(format!("{id}.jpg")));
+    let (png_s, jpg_s) = (png.to_string_lossy().to_string(), jpg.to_string_lossy().to_string());
+    let width = screen.width.min(1440.0).round();
+    let made = async {
+        let done = |r: Result<(i32, String, String), String>| match r {
+            Ok((0, _, _)) => Ok(()),
+            Ok((_, _, e)) => Err(e.trim().to_string()),
+            Err(e) => Err(e),
+        };
+        done(run_cmd("/usr/sbin/screencapture", &["-x", "-C", "-D", &display.to_string(), "-t", "png", &png_s], 15).await)?;
+        done(run_cmd("sips", &["-s", "format", "jpeg", "-s", "formatOptions", "75", "--resampleWidth", &width.to_string(), &png_s, "--out", &jpg_s], 15).await)?;
+        tokio::fs::read(&jpg).await.map_err(|e| format!("Failed reading screenshot: {e}"))
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&png).await;
+    let _ = tokio::fs::remove_file(&jpg).await;
+    match made {
+        Ok(bytes) => {
+            mac::set_view(screen.origin, screen.width / width);
+            ActionOutcome::ok(json!({
+                "mime_type": "image/jpeg",
+                "width": width as i64,
+                "height": (screen.height * width / screen.width).round() as i64,
+                "screens": screens.len(),
+                "base64": B64.encode(bytes),
+            }))
+        }
+        Err(e) => ActionOutcome::err("capture_error", e),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn needs_grant(name: &str) -> ActionOutcome {
+    ActionOutcome::err(
+        "needs_permission",
+        format!("macOS has not allowed this yet. The owner turns on ZevBot under System Settings, Privacy & Security, {name}, then opens ZevBot again."),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn other_screen(display: Option<u32>) -> ActionOutcome {
     let tmp = std::env::temp_dir().join(format!("zev-shot-{}.png", chrono::Utc::now().timestamp_millis()));
     let tmp_str = tmp.to_string_lossy().to_string();
-
-    #[cfg(target_os = "macos")]
-    let cap_res = {
-        let mut args = vec!["-x".to_string(), "-t".to_string(), "png".to_string()];
-        if let Some(d) = display {
-            args.push("-D".to_string());
-            args.push(d.to_string());
-        }
-        args.push(tmp_str.clone());
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_cmd("screencapture", &refs, 15).await
-    };
 
     #[cfg(target_os = "windows")]
     let cap_res = {
@@ -464,14 +523,11 @@ async fn display_info() -> ActionOutcome {
 async fn mouse_move(x: i32, y: i32) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let jxa = format!(
-            "ObjC.import('CoreGraphics'); var e = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, $.CGPointMake({x}, {y}), $.kCGMouseButtonLeft); $.CGEventPost($.kCGHIDEventTap, e);"
-        );
-        return match run_cmd("osascript", &["-l", "JavaScript", "-e", &jxa], 10).await {
-            Ok((0, _, _)) => ActionOutcome::ok(json!({ "x": x, "y": y })),
-            Ok((_, _, err)) => ActionOutcome::err("input_error", err.trim()),
-            Err(e) => ActionOutcome::err("input_error", e),
-        };
+        if !mac::can_control() {
+            return needs_grant("Accessibility");
+        }
+        mac::move_to(mac::from_picture(x, y));
+        return ActionOutcome::ok(json!({ "x": x, "y": y }));
     }
     #[cfg(target_os = "windows")]
     {
@@ -495,6 +551,7 @@ async fn mouse_move(x: i32, y: i32) -> ActionOutcome {
 }
 
 async fn mouse_click(x: Option<i32>, y: Option<i32>, button: &str, double: bool) -> ActionOutcome {
+    #[cfg(not(target_os = "macos"))]
     if let (Some(px), Some(py)) = (x, y) {
         let mv = mouse_move(px, py).await;
         if !mv.ok {
@@ -503,30 +560,15 @@ async fn mouse_click(x: Option<i32>, y: Option<i32>, button: &str, double: bool)
     }
     #[cfg(target_os = "macos")]
     {
-        let px = x.unwrap_or(0);
-        let py = y.unwrap_or(0);
-        let (down, up, btn) = if button == "right" {
-            ("kCGEventRightMouseDown", "kCGEventRightMouseUp", "kCGMouseButtonRight")
-        } else {
-            ("kCGEventLeftMouseDown", "kCGEventLeftMouseUp", "kCGMouseButtonLeft")
+        if !mac::can_control() {
+            return needs_grant("Accessibility");
+        }
+        let at = match (x, y) {
+            (Some(x), Some(y)) => mac::from_picture(x, y),
+            _ => mac::mouse_at(),
         };
-        let clicks = if double { 2 } else { 1 };
-        let jxa = format!(
-            "ObjC.import('CoreGraphics'); var pt = $.CGPointMake({px}, {py}); \
-             for (var i = 1; i <= {clicks}; i++) {{ \
-               var d = $.CGEventCreateMouseEvent(null, $.{down}, pt, $.{btn}); \
-               $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, i); \
-               $.CGEventPost($.kCGHIDEventTap, d); \
-               var u = $.CGEventCreateMouseEvent(null, $.{up}, pt, $.{btn}); \
-               $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, i); \
-               $.CGEventPost($.kCGHIDEventTap, u); \
-             }}"
-        );
-        return match run_cmd("osascript", &["-l", "JavaScript", "-e", &jxa], 10).await {
-            Ok((0, _, _)) => ActionOutcome::ok(json!({ "clicked": true, "button": button, "double": double })),
-            Ok((_, _, err)) => ActionOutcome::err("input_error", err.trim()),
-            Err(e) => ActionOutcome::err("input_error", e),
-        };
+        mac::click(at, button == "right", if double { 2 } else { 1 }).await;
+        return ActionOutcome::ok(json!({ "clicked": true, "button": button, "double": double }));
     }
     #[cfg(target_os = "windows")]
     {
@@ -556,22 +598,30 @@ async fn mouse_click(x: Option<i32>, y: Option<i32>, button: &str, double: bool)
 }
 
 async fn mouse_drag(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> ActionOutcome {
-    let _ = mouse_move(from_x, from_y).await;
-    let _ = mouse_move(to_x, to_y).await;
-    ActionOutcome::ok(json!({ "from": [from_x, from_y], "to": [to_x, to_y] }))
+    #[cfg(target_os = "macos")]
+    {
+        if !mac::can_control() {
+            return needs_grant("Accessibility");
+        }
+        mac::drag(mac::from_picture(from_x, from_y), mac::from_picture(to_x, to_y)).await;
+        return ActionOutcome::ok(json!({ "from": [from_x, from_y], "to": [to_x, to_y] }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = mouse_move(from_x, from_y).await;
+        let _ = mouse_move(to_x, to_y).await;
+        ActionOutcome::ok(json!({ "from": [from_x, from_y], "to": [to_x, to_y] }))
+    }
 }
 
 async fn mouse_scroll(dx: i32, dy: i32) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let jxa = format!(
-            "ObjC.import('CoreGraphics'); var e = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, {dy}, {dx}); $.CGEventPost($.kCGHIDEventTap, e);"
-        );
-        return match run_cmd("osascript", &["-l", "JavaScript", "-e", &jxa], 10).await {
-            Ok((0, _, _)) => ActionOutcome::ok(json!({ "dx": dx, "dy": dy })),
-            Ok((_, _, err)) => ActionOutcome::err("input_error", err.trim()),
-            Err(e) => ActionOutcome::err("input_error", e),
-        };
+        if !mac::can_control() {
+            return needs_grant("Accessibility");
+        }
+        mac::scroll(dx, dy);
+        return ActionOutcome::ok(json!({ "dx": dx, "dy": dy }));
     }
     #[cfg(target_os = "windows")]
     {
@@ -602,13 +652,11 @@ async fn mouse_scroll(dx: i32, dy: i32) -> ActionOutcome {
 async fn keyboard_type(text: &str) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!("tell application \"System Events\" to keystroke \"{escaped}\"");
-        return match run_cmd("osascript", &["-e", &script], 15).await {
-            Ok((0, _, _)) => ActionOutcome::ok(json!({ "typed": text.len() })),
-            Ok((_, _, err)) => ActionOutcome::err("input_error", err.trim()),
-            Err(e) => ActionOutcome::err("input_error", e),
-        };
+        if !mac::can_control() {
+            return needs_grant("Accessibility");
+        }
+        mac::type_text(text).await;
+        return ActionOutcome::ok(json!({ "typed": text.chars().count() }));
     }
     #[cfg(target_os = "windows")]
     {
@@ -638,31 +686,12 @@ async fn keyboard_hotkey(keys: &[String]) -> ActionOutcome {
     }
     #[cfg(target_os = "macos")]
     {
-        let key = keys.last().cloned().unwrap_or_default();
-        let mods: Vec<&str> = keys[..keys.len().saturating_sub(1)]
-            .iter()
-            .filter_map(|m| match m.to_lowercase().as_str() {
-                "cmd" | "command" | "meta" | "super" => Some("command down"),
-                "ctrl" | "control" => Some("control down"),
-                "alt" | "opt" | "option" => Some("option down"),
-                "shift" => Some("shift down"),
-                _ => None,
-            })
-            .collect();
-        let using = if mods.is_empty() {
-            String::new()
-        } else {
-            format!(" using {{{}}}", mods.join(", "))
-        };
-        let script = format!(
-            "tell application \"System Events\" to keystroke \"{}\"{}",
-            key.replace('"', "\\\""),
-            using
-        );
-        return match run_cmd("osascript", &["-e", &script], 10).await {
-            Ok((0, _, _)) => ActionOutcome::ok(json!({ "keys": keys })),
-            Ok((_, _, err)) => ActionOutcome::err("input_error", err.trim()),
-            Err(e) => ActionOutcome::err("input_error", e),
+        if !mac::can_control() {
+            return needs_grant("Accessibility");
+        }
+        return match mac::hotkey(keys).await {
+            Ok(()) => ActionOutcome::ok(json!({ "keys": keys })),
+            Err(e) => ActionOutcome::err("invalid_args", e),
         };
     }
     #[cfg(target_os = "windows")]
@@ -715,6 +744,8 @@ async fn shell_exec(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Acti
         c
     };
 
+    // A command that ran out of time, or whose owner signed out, does not go on by itself.
+    cmd.kill_on_drop(true);
     if let Some(dir) = cwd {
         if !dir.trim().is_empty() {
             cmd.current_dir(dir);
@@ -735,30 +766,10 @@ async fn shell_exec(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Acti
 async fn check_os_permissions() -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let ax = run_cmd(
-            "osascript",
-            &["-l", "JavaScript", "-e", "ObjC.import('ApplicationServices'); $.AXIsProcessTrusted();"],
-            5,
-        )
-        .await
-        .map(|(code, out, _)| code == 0 && out.trim() == "true")
-        .unwrap_or(false);
-
-        let screen = run_cmd(
-            "osascript",
-            &["-l", "JavaScript", "-e", "ObjC.import('CoreGraphics'); $.CGPreflightScreenCaptureAccess();"],
-            5,
-        )
-        .await
-        .map(|(code, out, _)| code == 0 && out.trim() == "true")
-        .unwrap_or(false);
-
         return ActionOutcome::ok(json!({
             "os": "macos",
-            "accessibility": ax,
-            "screen_recording": screen,
-            "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "accessibility": mac::can_control(),
+            "screen_recording": mac::can_see_screen(),
         }));
     }
     #[cfg(not(target_os = "macos"))]

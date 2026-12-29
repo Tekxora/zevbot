@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
@@ -183,7 +184,16 @@ class _BotCharacterState extends State<BotCharacter> with SingleTickerProviderSt
       n = (n * 31 + unit) % 1400;
     }
     _ctrl.value = n / 1400;
-    _ctrl.repeat();
+    if (widget.size >= 32) {
+      _ctrl.repeat();
+      return;
+    }
+    // A tiny one in a list or header needs no 60 pictures a second, which kept the whole
+    // window drawing for as long as any bot worked.
+    const step = Duration(milliseconds: 60);
+    _slow = Timer.periodic(step, (_) {
+      if (TickerMode.valuesOf(context).enabled) _ctrl.value = (_ctrl.value + step.inMilliseconds / 14000) % 1;
+    });
   }
 
   @override
@@ -193,13 +203,17 @@ class _BotCharacterState extends State<BotCharacter> with SingleTickerProviderSt
     if (widget.working) {
       _start();
     } else {
+      _slow?.cancel();
       _ctrl.stop();
       _ctrl.value = 0;
     }
   }
 
+  Timer? _slow;
+
   @override
   void dispose() {
+    _slow?.cancel();
     _ctrl.dispose();
     super.dispose();
   }

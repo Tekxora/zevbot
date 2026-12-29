@@ -16,7 +16,7 @@ Supported targets:
    - **Floating Draggable Screen Avatar**: Closing the main window minimizes to a frameless, always-on-top floating bot avatar in the corner of your screen (persisting last `(x, y)` coordinates). Drag anywhere on screen; click to open the Quick Control Popup to switch bots, send commands, trigger Computer Control, or launch a Live Voice Call over any active app.
 2. **Local Computer-Control Engine (`desktop-agent/`)**:
    - Compiled Rust binary (`zev-desktop-agent`) bundled inside the macOS `.app` and Windows release folder.
-   - Connects over authenticated WebSocket to `botd` (`/api/desktop/connect`) and serves a localhost-only control API on `127.0.0.1:47821`.
+   - Connects over authenticated WebSocket to `botd` (`/api/desktop/connect`) and serves a localhost-only control API on `127.0.0.1:47821`. The app tells it where you are signed in (kept in memory only, guarded by a token file only your user can read), and signing out disconnects it.
    - Strictly enforces `ComputerControlPolicy`:
      - Master **"Always Allow Full Computer Control"** toggle (one-time grant for everything)
      - Granular `Allow` / `Ask` / `Deny` per capability:
@@ -28,7 +28,8 @@ Supported targets:
        - Terminal / Shell Commands
 3. **Server Bridge (`server/src/computer_bridge.rs`)**:
    - Exposes `GET /api/desktop/nodes`, `GET /api/desktop/connect`, `GET/PUT /api/desktop/policy`, and `POST /api/desktop/execute`.
-   - Wired directly into Gemini Live Voice Calls (`desktop_control` tool) so bots can control your paired computer and display live screenshots inline during a call.
+   - Wired directly into Gemini Live Voice Calls (`desktop_control` tool) and into every bot's chat, so bots can control your paired computer. **Ask** in the settings shows you an approval card for each action.
+   - Screenshots are shown to the bot at a size whose pixels match its clicks, on Retina screens too.
 
 ## Local Build Instructions
 
@@ -64,7 +65,8 @@ The app has no Apple certificate, so macOS stops it the first time. Open it once
 1. Open **Settings → Computer Control** inside ZevBot Desktop.
 2. Click **Open Settings** next to **Accessibility** and enable **ZevBot** (required for mouse, keyboard, and controlling external apps).
 3. Click **Open Settings** next to **Screen Recording** and enable **ZevBot** (required for screenshots).
-4. Grant **Microphone** permission when prompted for Gemini Live Voice Calls.
+4. Grant **Microphone** permission when prompted, for voice typing and Gemini Live Voice Calls.
+5. The app is not signed by Apple, so macOS asks for steps 2 and 3 again after each update.
 
 ### Windows
 - No special OS privacy toggles are required beyond allowing Microphone access in Windows Privacy Settings for Gemini Live Voice Calls.

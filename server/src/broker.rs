@@ -537,6 +537,9 @@ pub(crate) fn tools_for(bot: &Bot) -> Vec<Value> {
         json!({"name":{"type":"string"}}),
         &["name"],
     ));
+    if crate::computer_bridge::paired() {
+        list.push(crate::computer_bridge::tool());
+    }
     let missing_packs = missing_packs_for(profile);
     if !missing_packs.is_empty() {
         list.push(enable_tools_schema(missing_packs));
@@ -5123,6 +5126,30 @@ async fn tool(
                 return Err("GitHub response is too large; request a smaller page".into());
             }
             Ok(json!({"status":status,"body":body}))
+        }
+        "desktop_control" => {
+            let mut params = v.clone();
+            let node = params.as_object_mut().and_then(|o| o.remove("node_id"));
+            let node = node.as_ref().and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let action = v["action"].as_str().unwrap_or("").trim();
+            let mut out = crate::computer_bridge::control(app, &bot.id, action, node, params).await?;
+            if let Some((mime, bytes)) = crate::computer_bridge::take_picture(&mut out) {
+                let ext = if mime == "image/jpeg" { "jpg" } else { "png" };
+                let name = format!("screenshots/{}.{ext}", crate::short_id());
+                broker_files::save_scratch(app, &bot.id, &name, &bytes)?;
+                out["saved"] = json!(format!("/outputs/{name}"));
+                out["image"] = match vision::part(&mime, &bytes) {
+                    Ok(image) => {
+                        images.push(image);
+                        json!("shown after the tool results")
+                    }
+                    Err(e) => json!(e),
+                };
+            }
+            if let Some(text) = ["content", "stdout", "stderr"].iter().find(|k| out[**k].as_str().is_some_and(|t| t.len() > SHELL_OUTPUT_MAX_CHARS)) {
+                out[*text] = json!(bounded(out[*text].as_str().unwrap_or("").to_string(), SHELL_OUTPUT_MAX_CHARS));
+            }
+            Ok(out)
         }
         "gmail" => {
             if !app

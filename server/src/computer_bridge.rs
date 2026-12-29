@@ -22,11 +22,33 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 const POLICY_PREF_KEY: &str = "desktop_computer_control_policy";
+const PAIRED_PREF_KEY: &str = "desktop_paired";
+
+/// A desktop app has connected at some time, so bots get the `desktop_control` tool.
+static PAIRED: AtomicBool = AtomicBool::new(false);
+
+/// The agent pings every 25 seconds; a computer silent for longer than this is asleep or gone.
+const SILENT: Duration = Duration::from_secs(80);
+/// The longest one action may take, a little under what the agent itself allows.
+const MAX_WAIT_SECS: u64 = 300;
+
+const NOT_CONNECTED: &str = "The owner's computer is not connected. The ZevBot app must be open and signed in on their Mac or Windows PC.";
+
+pub fn start(db: &Db) {
+    if db.permission(PAIRED_PREF_KEY, "") == "yes" {
+        PAIRED.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn paired() -> bool {
+    PAIRED.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,7 +168,7 @@ pub async fn dispatch_to_node(
         let Some(node) = node else {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
-                "No ZevBot Desktop node is currently connected. Open ZevBot Desktop on your Mac or Windows PC.".into(),
+                NOT_CONNECTED.into(),
             ));
         };
         let tx = node.tx.clone();
@@ -166,7 +188,7 @@ pub async fn dispatch_to_node(
         return Err((StatusCode::BAD_GATEWAY, "Desktop node disconnected".into()));
     }
 
-    match tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(2, 300)), resp_rx).await {
+    match tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(2, MAX_WAIT_SECS)), resp_rx).await {
         Ok(Ok(val)) => Ok(val),
         Ok(Err(_)) => Err((StatusCode::BAD_GATEWAY, "Desktop node closed before replying".into())),
         Err(_) => {
@@ -174,6 +196,100 @@ pub async fn dispatch_to_node(
             Err((StatusCode::GATEWAY_TIMEOUT, "Desktop action timed out".into()))
         }
     }
+}
+
+/// What the owner's Computer Control settings say about one action.
+pub fn permission_for(policy: &ComputerControlPolicy, action: &str) -> PermissionLevel {
+    if policy.always_allow_all {
+        return PermissionLevel::Allow;
+    }
+    match action {
+        "display_info" | "list_nodes" | "app_list_running" | "check_os_permissions" => PermissionLevel::Allow,
+        "file_read" | "file_write" | "file_list" | "file_search" => policy.files_read_write,
+        "file_delete" | "file_move" => policy.files_delete_move,
+        "app_open" | "app_focus" | "app_quit" => policy.external_apps,
+        "screen_capture" => policy.screen_capture,
+        "mouse_move" | "mouse_click" | "mouse_drag" | "mouse_scroll" | "keyboard_type" | "keyboard_hotkey" => policy.mouse_keyboard,
+        "shell_exec" => policy.shell_commands,
+        _ => PermissionLevel::Ask,
+    }
+}
+
+/// One action on the owner's own computer, for chat and calls alike: checks the Computer Control
+/// settings, asks the owner where they say to, then runs it.
+pub async fn control(
+    app: &AppState,
+    bot_id: &str,
+    action: &str,
+    node_id: Option<&str>,
+    mut params: Value,
+) -> Result<Value, String> {
+    if action.is_empty() {
+        return Err("Missing desktop_control action".into());
+    }
+    if action == "list_nodes" {
+        let nodes = list_connected_nodes();
+        return Ok(json!({ "nodes": nodes, "count": nodes.len() }));
+    }
+    if !params.is_object() {
+        return Err("Action parameters must be a JSON object".into());
+    }
+    params["action"] = json!(action);
+    match permission_for(&load_policy(&app.db), action) {
+        PermissionLevel::Allow => {}
+        PermissionLevel::Deny => {
+            return Err(format!("Desktop action '{action}' is denied by the owner's Computer Control settings. Do not try another way."));
+        }
+        PermissionLevel::Ask => {
+            // Asking for a computer that is not there would only waste the owner's answer.
+            if list_connected_nodes().is_empty() {
+                return Err(NOT_CONNECTED.into());
+            }
+            let title = format!("Allow '{}' on your computer?", action.replace('_', " "));
+            if !app.approve(bot_id, crate::runner::Action::Computer, &title, Some(&params.to_string())).await {
+                return Err("The owner denied this desktop action, or the request expired. Do not retry without a new instruction.".into());
+            }
+        }
+    }
+    let wait = match action {
+        "shell_exec" => params["timeout_secs"].as_u64().unwrap_or(60).saturating_add(10),
+        _ => 60,
+    };
+    let reply = dispatch_to_node(node_id, params, true, wait).await.map_err(|(_, e)| e)?;
+    if reply["ok"] == false {
+        return Err(reply["error"].as_str().unwrap_or("The action failed on the computer").to_string());
+    }
+    Ok(reply["data"].clone())
+}
+
+/// Takes the picture out of a `screen_capture` result, so it is shown and not sent as text.
+pub fn take_picture(result: &mut Value) -> Option<(String, Vec<u8>)> {
+    use base64::Engine as _;
+    let encoded = result.as_object_mut()?.remove("base64")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.as_str()?).ok()?;
+    Some((result["mime_type"].as_str().unwrap_or("image/png").to_string(), bytes))
+}
+
+pub fn tool() -> Value {
+    json!({"type":"function","function":{
+        "name": "desktop_control",
+        "description": "The owner's OWN Mac or Windows computer, through the ZevBot app on it. Use it only when they ask for something on their computer; your own browser and shell are separate. For screen work: screen_capture, then mouse and keyboard with x and y in that picture's pixels, then screen_capture again to check. Prefer app_open (url or file in args), keyboard_hotkey and file or shell actions over clicking. Never type passwords or payment details.",
+        "parameters": {"type":"object","additionalProperties":false,"required":["action"],"properties":{
+            "action":{"type":"string","enum":["list_nodes","screen_capture","mouse_move","mouse_click","mouse_drag","mouse_scroll","keyboard_type","keyboard_hotkey","app_open","app_focus","app_quit","app_list_running","file_read","file_write","file_list","file_search","file_move","file_delete","shell_exec","check_os_permissions"]},
+            "node_id":{"type":"string","description":"Only with several computers, from list_nodes."},
+            "x":{"type":"integer"},"y":{"type":"integer"},
+            "button":{"type":"string","enum":["left","right"]},"double":{"type":"boolean"},
+            "from_x":{"type":"integer"},"from_y":{"type":"integer"},"to_x":{"type":"integer"},"to_y":{"type":"integer"},
+            "dx":{"type":"integer"},"dy":{"type":"integer","description":"Lines; negative scrolls down."},
+            "text":{"type":"string"},
+            "keys":{"type":"array","items":{"type":"string"},"description":"e.g. [\"cmd\",\"t\"], [\"enter\"]"},
+            "app":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},
+            "path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"},
+            "query":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"},"recursive":{"type":"boolean"},
+            "command":{"type":"string"},"cwd":{"type":"string"},"timeout_secs":{"type":"integer","maximum":280},
+            "display":{"type":"integer","description":"Screen number, 1 is the main one."}
+        }}
+    }})
 }
 
 pub async fn get_nodes() -> Json<Value> {
@@ -186,8 +302,12 @@ pub async fn get_policy(State(app): State<AppState>) -> Json<ComputerControlPoli
 
 pub async fn put_policy(
     State(app): State<AppState>,
+    headers: HeaderMap,
     Json(policy): Json<ComputerControlPolicy>,
 ) -> Response {
+    if let Err(err) = owner_request(&headers) {
+        return err.into_response();
+    }
     if let Err(e) = save_policy(&app.db, &policy) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
     }
@@ -213,7 +333,10 @@ pub struct ExecuteRequest {
     pub timeout_secs: Option<u64>,
 }
 
-pub async fn execute(Json(body): Json<ExecuteRequest>) -> Response {
+pub async fn execute(headers: HeaderMap, Json(body): Json<ExecuteRequest>) -> Response {
+    if let Err(err) = owner_request(&headers) {
+        return err.into_response();
+    }
     match dispatch_to_node(
         body.node_id.as_deref(),
         body.action,
@@ -238,10 +361,10 @@ pub async fn connect_ws(
     if owner_auth::enabled() && !owner_auth::authorized(&headers, true) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Sign in required" }))).into_response();
     }
-    ws.on_upgrade(move |socket| handle_agent_socket(app, socket))
+    ws.on_upgrade(move |socket| handle_agent_socket(app, headers, socket))
 }
 
-async fn handle_agent_socket(app: AppState, socket: WebSocket) {
+async fn handle_agent_socket(app: AppState, headers: HeaderMap, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let mut registered_id: Option<String> = None;
@@ -254,7 +377,11 @@ async fn handle_agent_socket(app: AppState, socket: WebSocket) {
         }
     });
 
-    while let Some(Ok(frame)) = stream.next().await {
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(SILENT, stream.next()).await {
+        // Signing out or ending the session cuts the computer off too, within one ping.
+        if owner_auth::enabled() && !owner_auth::authorized(&headers, true) {
+            break;
+        }
         let Message::Text(txt) = frame else {
             if matches!(frame, Message::Close(_)) {
                 break;
@@ -287,6 +414,9 @@ async fn handle_agent_socket(app: AppState, socket: WebSocket) {
                     ConnectedNode { summary, tx: tx.clone() },
                 );
                 registered_id = Some(node_id.clone());
+                if !PAIRED.swap(true, Ordering::Relaxed) {
+                    let _ = app.db.set_permission(PAIRED_PREF_KEY, "yes");
+                }
                 let _ = tx.send(json!({ "type": "registered", "node_id": node_id }).to_string());
                 let _ = tx.send(json!({ "type": "sync_policy", "policy": saved_policy }).to_string());
             }
@@ -315,7 +445,11 @@ async fn handle_agent_socket(app: AppState, socket: WebSocket) {
     }
 
     if let Some(id) = registered_id {
-        registry().lock().unwrap().nodes.remove(&id);
+        // The same computer may have connected again already; that newer connection stays.
+        let mut reg = registry().lock().unwrap();
+        if reg.nodes.get(&id).is_some_and(|n| n.tx.same_channel(&tx)) {
+            reg.nodes.remove(&id);
+        }
     }
     writer.abort();
 }

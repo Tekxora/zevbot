@@ -172,6 +172,7 @@ class _PressableState extends State<Pressable> {
             },
       child: AnimatedScale(scale: _down ? widget.scale : 1, duration: const Duration(milliseconds: 135), curve: Z.ease, child: widget.child),
     );
+    if (enabled) w = MouseRegion(cursor: SystemMouseCursors.click, child: w);
     if (widget.semantics != null) w = Semantics(button: true, label: widget.semantics, child: w);
     return w;
   }

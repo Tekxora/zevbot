@@ -1096,26 +1096,6 @@ fn resolve_bot_target(app: &AppState, default_bot_id: &str, requested: Option<&s
     Err(format!("No bot found matching '{req}'"))
 }
 
-fn desktop_permission_for_action(
-    policy: &crate::computer_bridge::ComputerControlPolicy,
-    action: &str,
-) -> crate::computer_bridge::PermissionLevel {
-    use crate::computer_bridge::PermissionLevel;
-    if policy.always_allow_all {
-        return PermissionLevel::Allow;
-    }
-    match action {
-        "display_info" | "list_nodes" | "app_list_running" => PermissionLevel::Allow,
-        "file_read" | "file_write" | "file_list" | "file_search" => policy.files_read_write,
-        "file_delete" | "file_move" => policy.files_delete_move,
-        "app_open" | "app_focus" | "app_quit" => policy.external_apps,
-        "screen_capture" => policy.screen_capture,
-        "mouse_click" | "keyboard_type" | "keyboard_hotkey" => policy.mouse_keyboard,
-        "shell_exec" => policy.shell_commands,
-        _ => PermissionLevel::Ask,
-    }
-}
-
 fn parse_args_object(args: &Value) -> Result<Value, String> {
     if let Some(s) = args["args_json"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         let parsed: Value = serde_json::from_str(s)
@@ -1419,6 +1399,10 @@ pub(crate) async fn execute_call_tool(
                 Ok(v) => v,
                 Err(e) => return (json!({ "error": e }), vec![]),
             };
+            // The model sometimes wraps the call's own tools in run_tool.
+            if matches!(tool_name, "present_visual" | "get_recent_work" | "list_bots_status" | "read_bot_chat" | "websites_data" | "run_agent_task") {
+                return Box::pin(execute_call_tool(app, bot_id, tool_name, &tool_args)).await;
+            }
             match crate::broker::execute_tool_from_call(app, &bot, tool_name, tool_args).await {
                 Ok((res, _images)) => (cap_tool_response(res), vec![]),
                 Err(e) => (json!({ "error": e }), vec![]),
@@ -1491,54 +1475,29 @@ pub(crate) async fn execute_call_tool(
                 let nodes = crate::computer_bridge::list_connected_nodes();
                 return (json!({ "nodes": nodes, "count": nodes.len() }), vec![]);
             }
-            let mut action_payload = if let Some(pj) = args["params_json"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                match serde_json::from_str::<Value>(pj) {
-                    Ok(Value::Object(m)) => Value::Object(m),
+            let params = match args["params_json"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => match serde_json::from_str::<Value>(raw) {
+                    Ok(v) if v.is_object() => v,
                     Ok(_) => return (json!({ "error": "params_json must be a JSON object" }), vec![]),
                     Err(e) => return (json!({ "error": format!("Invalid params_json: {e}") }), vec![]),
-                }
-            } else {
-                json!({})
+                },
+                None => json!({}),
             };
-            action_payload["action"] = json!(action);
-
-            let policy = crate::computer_bridge::load_policy(&app.db);
-            let perm = desktop_permission_for_action(&policy, action);
-            let approved = match perm {
-                crate::computer_bridge::PermissionLevel::Allow => true,
-                crate::computer_bridge::PermissionLevel::Deny => {
-                    return (
-                        json!({
-                            "error": format!("Desktop action '{action}' is denied by your Computer Control policy.")
-                        }),
-                        vec![],
-                    );
-                }
-                crate::computer_bridge::PermissionLevel::Ask => {
-                    let detail = format!("{action}: {}", action_payload);
-                    if !app
-                        .approve(
-                            bot_id,
-                            crate::runner::Action::App,
-                            &format!("Allow desktop action '{action}'?"),
-                            Some(&detail),
-                        )
-                        .await
-                    {
-                        return (
-                            json!({ "error": "Desktop action denied or approval expired." }),
-                            vec![],
-                        );
-                    }
-                    true
-                }
-            };
-
             let node_id = args["node_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            match crate::computer_bridge::dispatch_to_node(node_id, action_payload, approved, 60).await {
-                Ok(val) => (cap_tool_response(val), vec![]),
-                Err((_code, msg)) => (json!({ "error": msg }), vec![]),
+            let mut out = match crate::computer_bridge::control(app, bot_id, action, node_id, params).await {
+                Ok(v) => v,
+                Err(e) => return (json!({ "error": e }), vec![]),
+            };
+            let mut visuals = vec![];
+            if let Some((mime, bytes)) = crate::computer_bridge::take_picture(&mut out) {
+                let name = format!("{}.{}", crate::short_id(), if mime == "image/jpeg" { "jpg" } else { "png" });
+                if crate::broker_files::save_scratch(app, bot_id, &name, &bytes).is_ok() {
+                    let url = format!("/api/bots/{bot_id}/outputs/{name}");
+                    visuals.push(make_visual_event("image", "Your screen", "", "", &url, &mime, json!({ "source": "desktop" })));
+                    out["note"] = json!("The picture is on the owner's call screen. You cannot see it yourself on a call; use run_agent_task for work that needs looking at the screen.");
+                }
             }
+            (cap_tool_response(out), visuals)
         }
 
         "get_recent_work" => {
@@ -1896,7 +1855,8 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                     if recap_lines.len() > 14 {
                         recap_lines.remove(0);
                     }
-                    call_log.push(format!("Tool ({}): {}", done.label, brief_res));
+                    // The owner reads this summary: what was done, never the raw data.
+                    call_log.push(format!("({})", done.label));
 
                     if done.epoch == model_epoch {
                         let tool_reply = json!({
@@ -2541,11 +2501,11 @@ mod tests {
         let mut p = ComputerControlPolicy::default();
         p.files_delete_move = PermissionLevel::Deny;
         p.external_apps = PermissionLevel::Allow;
-        assert_eq!(desktop_permission_for_action(&p, "file_delete"), PermissionLevel::Deny);
-        assert_eq!(desktop_permission_for_action(&p, "app_open"), PermissionLevel::Allow);
-        assert_eq!(desktop_permission_for_action(&p, "shell_exec"), PermissionLevel::Ask);
+        assert_eq!(crate::computer_bridge::permission_for(&p, "file_delete"), PermissionLevel::Deny);
+        assert_eq!(crate::computer_bridge::permission_for(&p, "app_open"), PermissionLevel::Allow);
+        assert_eq!(crate::computer_bridge::permission_for(&p, "shell_exec"), PermissionLevel::Ask);
         p.always_allow_all = true;
-        assert_eq!(desktop_permission_for_action(&p, "file_delete"), PermissionLevel::Allow);
+        assert_eq!(crate::computer_bridge::permission_for(&p, "file_delete"), PermissionLevel::Allow);
     }
 
     #[tokio::test]

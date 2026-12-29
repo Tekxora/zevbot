@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../avatar.dart';
+import '../desktop/desktop_controller.dart';
 import '../glass.dart';
 import '../store.dart';
 import '../theme.dart';
@@ -25,7 +26,16 @@ class DesktopSidebar extends StatefulWidget {
     required this.onLogout,
     required this.usageLabel,
     this.onCollapse,
+    this.collapsed = false,
   });
+
+  static const width = 232.0;
+
+  /// The bar along the top of the sidebar and of the chat, so both line up.
+  static const topBar = 48.0;
+
+  /// Room for the Mac's close, minimize and zoom buttons.
+  static const macButtons = 80.0;
 
   final Store store;
   final int tab;
@@ -38,6 +48,9 @@ class DesktopSidebar extends StatefulWidget {
   final VoidCallback onLogout;
   final Future<String> Function() usageLabel;
   final VoidCallback? onCollapse;
+
+  /// Only icons, in a strip just wide enough for the Mac's window buttons.
+  final bool collapsed;
 
   @override
   State<DesktopSidebar> createState() => _DesktopSidebarState();
@@ -61,6 +74,71 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
     return 'Ctrl K';
   }
 
+  /// The sidebar as icons only.
+  Widget _rail(BoxDecoration shell, bool mac, Widget? toggle) {
+    final s = widget.store;
+    Widget item(String tip, bool active, VoidCallback onTap, Widget child) => Tooltip(
+      message: tip,
+      waitDuration: const Duration(milliseconds: 250),
+      child: Pressable(
+        scale: .94,
+        onTap: onTap,
+        semantics: tip,
+        child: Container(
+          width: 40,
+          height: 38,
+          margin: const EdgeInsets.only(bottom: 3),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: active ? Z.accentSoft : Colors.transparent, borderRadius: BorderRadius.circular(10)),
+          child: child,
+        ),
+      ),
+    );
+    Widget nav(String icon, String label, int tab) =>
+        item(label, widget.tab == tab, () => widget.onTab(tab), ZIcon(icon, size: 18, color: widget.tab == tab ? Z.accent : Z.textDim));
+    return Container(
+      width: mac ? DesktopSidebar.macButtons : 60,
+      decoration: shell,
+      child: Column(
+        children: [
+          if (mac) const WindowDragArea(child: SizedBox(height: 34, width: double.infinity)) else const SizedBox(height: 9),
+          ?toggle,
+          const SizedBox(height: 8),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 10),
+              children: [
+                for (final w in [
+                  nav(ZIcons.chatNav, 'Chats', 0),
+                  nav(ZIcons.contentNav, 'Content Studio', 1),
+                  nav(ZIcons.plannerNav, 'Planner', 2),
+                  nav(ZIcons.articlesNav, 'Articles', 6),
+                  nav(ZIcons.adsNav, 'Ads', 3),
+                  nav(ZIcons.websitesNav, 'Websites', 4),
+                  nav(ZIcons.routinesNav, 'Routines', 5),
+                  item('Apps', false, widget.onApps, ZIcon(ZIcons.apps, size: 18, color: Z.textDim)),
+                  item('Settings', false, () => widget.onSettings('general'), ZIcon(ZIcons.gear, size: 18, color: Z.textDim)),
+                  Container(width: 28, height: 1, margin: const EdgeInsets.symmetric(vertical: 8), color: Z.line),
+                  for (final b in s.bots)
+                    item(
+                      '${b['name'] ?? 'Bot'}',
+                      widget.tab == 0 && '${b['id']}' == s.activeId,
+                      () {
+                        if (widget.tab != 0) widget.onTab(0);
+                        widget.onOpenBot('${b['id']}');
+                      },
+                      BotAvatar(id: '${b['id'] ?? ''}', color: '${b['color'] ?? '#2563eb'}', shape: b['shape'] as String?, size: 26, working: b['working'] == true),
+                    ),
+                ])
+                  Center(child: w),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     Theme.of(context);
@@ -75,69 +153,55 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
     final displayName = meName.isEmpty ? 'You' : meName;
     final initial = displayName.substring(0, 1).toUpperCase();
 
+    final mac = DesktopController.instance.macWindow;
+    final toggle = widget.onCollapse == null
+        ? null
+        : Tooltip(
+            message: widget.collapsed ? 'Show sidebar' : 'Hide sidebar',
+            waitDuration: const Duration(milliseconds: 350),
+            child: Pressable(
+              scale: .92,
+              onTap: widget.onCollapse,
+              semantics: widget.collapsed ? 'Show sidebar' : 'Hide sidebar',
+              child: SizedBox(width: 30, height: 30, child: Center(child: ZIcon(ZIcons.sidebar, size: 17, color: Z.textDim))),
+            ),
+          );
+    final shell = BoxDecoration(
+      color: Z.surface,
+      border: Border(right: BorderSide(color: dark ? Z.line : const Color(0x140F172A))),
+    );
+    if (widget.collapsed) return _rail(shell, mac, toggle);
+
     return Container(
-      width: 248,
-      margin: const EdgeInsets.fromLTRB(10, 10, 0, 10),
-      decoration: BoxDecoration(
-        color: Z.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: dark ? Z.line : const Color(0x140F172A)),
-        boxShadow: [
-          BoxShadow(
-            color: dark ? const Color(0x40000000) : const Color(0x0D0F172A),
-            blurRadius: 18,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
+      width: DesktopSidebar.width,
+      decoration: shell,
       child: Column(
         children: [
           // Brand header
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 10, 10),
-            child: Row(
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: Z.accent,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    'z',
-                    style: Z.t(16, weight: FontWeight.w800, color: Z.ink, height: 1),
-                  ),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    'ZevBot',
-                    style: Z.t(16.5, weight: FontWeight.w700, spacing: -.3),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (widget.onCollapse != null)
-                  Tooltip(
-                    message: 'Hide sidebar',
-                    waitDuration: const Duration(milliseconds: 350),
-                    child: Pressable(
-                      scale: .92,
-                      onTap: widget.onCollapse,
-                      semantics: 'Hide sidebar',
-                      child: Container(
-                        width: 30,
-                        height: 30,
+          WindowDragArea(
+            child: SizedBox(
+              height: DesktopSidebar.topBar,
+              child: Padding(
+                padding: EdgeInsets.only(left: mac ? DesktopSidebar.macButtons : 14, right: 8),
+                child: Row(
+                  children: [
+                    if (!mac) ...[
+                      Container(
+                        width: 24,
+                        height: 24,
                         alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: ZIcon(ZIcons.sidebar, size: 17, color: Z.textDim),
+                        decoration: BoxDecoration(color: Z.accent, borderRadius: BorderRadius.circular(7)),
+                        child: Text('z', style: Z.t(14, weight: FontWeight.w800, color: Z.ink, height: 1)),
                       ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text('ZevBot', style: Z.t(14.5, weight: FontWeight.w700, spacing: -.2), overflow: TextOverflow.ellipsis),
                     ),
-                  ),
-              ],
+                    ?toggle,
+                  ],
+                ),
+              ),
             ),
           ),
 
@@ -150,11 +214,11 @@ class _DesktopSidebarState extends State<DesktopSidebar> {
                 WidgetsBinding.instance.addPostFrameCallback((_) => _searchFocus.requestFocus());
               },
               child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 9),
                 decoration: BoxDecoration(
                   color: dark ? const Color(0xFF26262A) : const Color(0xFFF1F3F6),
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: _searching ? Z.accent.withValues(alpha: .5) : Colors.transparent,
                   ),
@@ -431,19 +495,19 @@ class _NavItemState extends State<_NavItem> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           margin: const EdgeInsets.only(bottom: 2),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
           decoration: BoxDecoration(
             color: active
-                ? Z.accent
+                ? Z.accentSoft
                 : (_hover ? Z.bgHover.withValues(alpha: .65) : Colors.transparent),
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
             children: [
               ZIcon(
                 widget.icon,
                 size: 16.5,
-                color: active ? Z.ink : Z.accent,
+                color: active ? Z.accent : Z.textDim,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -454,7 +518,7 @@ class _NavItemState extends State<_NavItem> {
                   style: Z.t(
                     13.5,
                     weight: active ? FontWeight.w600 : FontWeight.w500,
-                    color: active ? Z.ink : Z.text,
+                    color: active ? Z.accent : Z.text,
                   ),
                 ),
               ),
@@ -503,12 +567,12 @@ class _BotNavItemState extends State<_BotNavItem> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           margin: const EdgeInsets.only(bottom: 2),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
             color: active
                 ? (Z.isDark ? const Color(0xFF2C2C2E) : const Color(0xFFECEEF2))
                 : (_hover ? Z.bgHover.withValues(alpha: .55) : Colors.transparent),
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
             children: [
@@ -516,7 +580,7 @@ class _BotNavItemState extends State<_BotNavItem> {
                 id: '${b['id'] ?? ''}',
                 color: '${b['color'] ?? '#2563eb'}',
                 shape: b['shape'] as String?,
-                size: 24,
+                size: 22,
                 working: b['working'] == true,
               ),
               const SizedBox(width: 9),

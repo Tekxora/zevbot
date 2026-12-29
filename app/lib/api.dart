@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'updater.dart';
@@ -175,7 +176,12 @@ class ZevApi implements Backend {
     final text = await response.transform(utf8.decoder).join();
     dynamic data;
     try {
-      data = text.isEmpty ? null : jsonDecode(text);
+      // A long chat is megabytes; reading it here would freeze the screen meanwhile.
+      data = text.isEmpty
+          ? null
+          : text.length > 100000
+          ? await Isolate.run(() => jsonDecode(text))
+          : jsonDecode(text);
     } on FormatException {
       data = null;
     }

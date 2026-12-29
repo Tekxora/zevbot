@@ -3383,7 +3383,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures-util",
- "reqwest",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "tokio",

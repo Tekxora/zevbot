@@ -16,13 +16,14 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
     override func awakeFromNib() {
         let flutterViewController = FlutterViewController()
-        flutterViewController.backgroundColor = .clear
         self.contentViewController = flutterViewController
         self.setFrame(savedMainFrame, display: true)
         self.title = "ZevBot"
         self.titleVisibility = .hidden
         self.titlebarAppearsTransparent = true
         self.styleMask.insert(.fullSizeContentView)
+        // Narrower than this the app turns into its phone layout.
+        self.minSize = NSSize(width: 920, height: 620)
         self.delegate = self
 
         RegisterGeneratedPlugins(registry: flutterViewController)
@@ -57,6 +58,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         self.styleMask = [.borderless]
         self.isOpaque = false
         self.backgroundColor = .clear
+        // Only the floating avatar needs a see-through page; drawing the big window that way is slow.
+        (self.contentViewController as? FlutterViewController)?.backgroundColor = .clear
         self.hasShadow = false
         self.level = .floating
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -93,6 +96,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         self.level = .normal
         self.isOpaque = true
         self.backgroundColor = .windowBackgroundColor
+        (self.contentViewController as? FlutterViewController)?.backgroundColor = .black
         self.hasShadow = true
         self.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         self.titleVisibility = .hidden

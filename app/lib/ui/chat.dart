@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../avatar.dart';
+import '../desktop/desktop_controller.dart';
 import '../glass.dart';
 import '../markdown.dart';
 import '../store.dart';
@@ -21,6 +22,7 @@ import '../theme.dart';
 import '../updater.dart';
 import 'agents.dart';
 import 'common.dart';
+import 'desktop_sidebar.dart' show DesktopSidebar;
 import 'live_call.dart';
 import 'list.dart' show MeAvatar;
 import 'pdf_reader.dart';
@@ -222,6 +224,13 @@ class _ChatScreenState extends State<ChatScreen> {
   final Map<String, Uint8List> _thumbs = {};
   final Map<String, Json> _replies = {};
   final Map<String, Set<Object>> _drawn = {};
+
+  /// Only the newest messages become rows, more as the owner scrolls up. Every small change
+  /// goes through all rows, which with thousands of messages made the app stutter.
+  static const _page0 = 150;
+  int _shown = _page0;
+  String? _shownChat;
+  bool _older = false;
   String? _drawnChat;
   String? _draftBotId;
   Timer? _draftTimer;
@@ -265,6 +274,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _scroll.addListener(() {
       final show = _scroll.hasClients && _scroll.offset > 80;
       if (show != _showDown) setState(() => _showDown = show);
+      // Near the oldest message drawn: draw some more.
+      if (_older && _scroll.hasClients && _scroll.position.extentAfter < 1500) setState(() => _shown += _page0);
     });
     _inputFocus.addListener(() => setState(() {}));
     _input.addListener(_fit);
@@ -349,7 +360,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } else if (text.contains('\n')) {
       expand = true;
     } else {
-      final tp = TextPainter(text: TextSpan(text: text, style: Z.t(16, height: 1.5)), textDirection: TextDirection.ltr, maxLines: 1)..layout();
+      final tp = TextPainter(text: TextSpan(text: text, style: Z.t(16, height: 1.5)), textDirection: TextDirection.ltr, textScaler: MediaQuery.textScalerOf(context), maxLines: 1)..layout();
       final w = tp.width;
       tp.dispose();
       expand = _expanded ? w > _fieldWidth * .7 : w > _fieldWidth - 18;
@@ -1110,6 +1121,12 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// Return on a computer. While an input method is still composing a word it only ends that word.
+  void _return() {
+    if (_input.value.composing.isValid) return;
+    _send();
+  }
+
   void _send() {
     final id = s.activeId;
     if (id == null) return;
@@ -1376,10 +1393,16 @@ class _ChatScreenState extends State<ChatScreen> {
   final Set<Object> _close = {};
 
   List<(Object, Widget)> _rows(Json b) {
-    final list = (s.messages[b['id']] ?? const <Json>[]).where(isChatMessage).toList();
+    var list = (s.messages[b['id']] ?? const <Json>[]).where(isChatMessage).toList();
+    if (_shownChat != b['id']) {
+      _shownChat = b['id'] as String?;
+      _shown = _page0;
+    }
+    _older = list.length > _shown;
+    if (_older) list = list.sublist(list.length - _shown);
     final rows = <(Object, Widget)>[];
     _close.clear();
-    final width = MediaQuery.sizeOf(context).width - 24;
+    final width = (_desk ? _pane - 2 * _side0 : MediaQuery.sizeOf(context).width - 24);
     final accent = botTint(b);
     final onAccent = accent.computeLuminance() > .4 ? const Color(0xFF04210F) : const Color(0xFFFFFFFF);
     for (var i = 0; i < list.length; i++) {
@@ -1493,6 +1516,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 constraints: BoxConstraints(maxWidth: width * .9),
                 child: GestureDetector(
                   onLongPress: () => _openSheet(m),
+                  onSecondaryTap: () => _openSheet(m),
                   child: _reacted(emoji, true, Container(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                   decoration: BoxDecoration(
@@ -1577,6 +1601,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   constraints: BoxConstraints(maxWidth: width - 30),
                   child: GestureDetector(
                     onLongPress: () => _openSheet(m),
+                    onSecondaryTap: () => _openSheet(m),
                     child: _reacted(emoji, false, Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                       decoration: error
@@ -1784,8 +1809,66 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// The chat's own width on a computer, beside the sidebar and an open panel.
+  double _pane = 900;
+  static const _column = 820.0;
+  double get _side0 => max(20, (_pane - _column) / 2);
+
+  bool get _desk => widget.onBack == null && DesktopController.instance.isDesktop;
+
+  /// The computer app's header: one flat bar in line with the sidebar's, small plain buttons,
+  /// and the page starts under it instead of behind it.
+  Widget _deskHeader(Json b) => WindowDragArea(
+    child: Container(
+      height: DesktopSidebar.topBar,
+      padding: const EdgeInsets.only(left: 14, right: 10),
+      decoration: BoxDecoration(color: Z.bgMain, border: Border(bottom: BorderSide(color: Z.line, width: .5))),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Pressable(
+                scale: .98,
+                onTap: widget.onDetails,
+                semantics: '${b['name']} settings',
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    BotAvatar(id: '${b['id']}', color: '${b['color']}', shape: b['shape'] as String?, working: b['working'] == true, size: 26, lift: .4),
+                    const SizedBox(width: 9),
+                    Flexible(child: Text('${b['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Z.t(15.5, weight: FontWeight.w600, spacing: -.2))),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Call ${b['name']}',
+            child: Pressable(
+              onTap: () => LiveCallScreen.open(context, s, b),
+              semantics: 'Call ${b['name']}',
+              child: SizedBox(width: 34, height: 34, child: Center(child: ZIcon(ZIcons.phone, size: 16, color: Z.textDim))),
+            ),
+          ),
+          HeaderTools(store: s, onComputer: widget.onOpenScreen, flat: true),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (!_desk) return _page(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        _pane = box.maxWidth;
+        return _page(context);
+      },
+    );
+  }
+
+  Widget _page(BuildContext context) {
     Theme.of(context);
     final b = s.active;
     final mq = MediaQuery.of(context);
@@ -1803,6 +1886,8 @@ class _ChatScreenState extends State<ChatScreen> {
       _expanded = false;
     }
     final keys = rows.map((r) => r.$1).toSet();
+    // Older messages come in above those already there and do not rise in.
+    final firstSeen = seen == null ? 0 : rows.indexWhere((r) => seen.contains(r.$1));
     _drawn[id] = keys;
     _drawnChat = id;
 
@@ -1810,7 +1895,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final index = <Key, int>{};
     for (var i = rows.length - 1; i >= 0; i--) {
       final (key, w) = rows[i];
-      final isNew = !fresh && seen != null && !seen.contains(key);
+      final isNew = !fresh && seen != null && i > firstSeen && !seen.contains(key);
       // A saved reply that replaces the streaming draft must not fade in from zero:
       // that looked like the message appeared, vanished, then came back.
       final replacedDraft = seen != null && seen.contains('draft') && !keys.contains('draft') && '$key'.startsWith('m');
@@ -1828,18 +1913,22 @@ class _ChatScreenState extends State<ChatScreen> {
     final sending = _uploads[id] ?? [];
     final reply = _replies[id];
     final phone = widget.onBack != null;
+    final desk = _desk;
     // The composer rides on top of the keyboard: Home doesn't resize for it, so lift by the
     // keyboard's height here (everything below positions from this).
     final keyboard = mq.viewInsets.bottom;
     final bottom = keyboard > 0 ? keyboard + 8 : max(16.0, mq.padding.bottom);
     final hasPins = (s.messages[id] ?? const <Json>[]).any((m) => m['pinned'] == true);
 
+    // On a computer the chat keeps to a readable column in the middle of a wide window.
+    final side = desk ? _side0 : 12.0;
+
     // Messages build lazily: only the rows on screen are laid out, so long chats open fast.
     Widget messages = ListView.builder(
       controller: _scroll,
       reverse: true,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.fromLTRB(12, 80 + mq.padding.top + (hasPins ? 50 : 0), 12, _composerH + bottom + 14),
+      padding: EdgeInsets.fromLTRB(side, (desk ? 64 : 80) + mq.padding.top + (hasPins ? 50 : 0), side, _composerH + bottom + 14),
       itemCount: children.length,
       findChildIndexCallback: (k) => index[k],
       itemBuilder: (_, i) => children[i],
@@ -1864,7 +1953,7 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     final plus = Builder(
-      builder: (ctx) => GlassIconButton(icon: ZIcons.plus, size: 46, iconSize: 22, label: 'Add photos, camera or files', onTap: () => _attachMenu(ctx)),
+      builder: (ctx) => GlassIconButton(icon: ZIcons.plus, size: desk ? 40 : 46, iconSize: desk ? 19 : 22, label: 'Add photos, camera or files', onTap: () => _attachMenu(ctx)),
     );
     // Past one line the + moves inside the field, bottom left, across from the mic and send.
     final innerPlus = Builder(
@@ -1877,7 +1966,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
-    final field = TextField(
+    Widget field = TextField(
       key: _fieldKey,
       controller: _input,
       focusNode: _inputFocus,
@@ -1894,9 +1983,19 @@ class _ChatScreenState extends State<ChatScreen> {
         border: InputBorder.none,
         hintText: 'Message ${b['name']}',
         hintStyle: Z.t(16, height: 1.5, color: Z.textFaint),
-        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        contentPadding: EdgeInsets.symmetric(vertical: desk ? 6 : 8),
       ),
     );
+    // With a real keyboard Return sends, and Shift+Return starts a new line.
+    if (desk) {
+      field = CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.enter): _return,
+          const SingleActivator(LogicalKeyboardKey.numpadEnter): _return,
+        },
+        child: field,
+      );
+    }
     final mic = Pressable(
       onTap: _startVoiceTyping,
       semantics: 'Voice typing',
@@ -1920,6 +2019,7 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Stack(
           children: [
             Positioned.fill(child: messages),
+            if (desk) Positioned(left: 0, right: 0, top: 0, child: _deskHeader(b)) else ...[
             // One header row over the chat as it fades out: back, the bot in the middle (a tap
             // opens everything about it), and its sub-agents and computer on the right.
             Positioned(
@@ -1997,10 +2097,11 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             ),
+            ],
             Positioned(
-              left: 12,
-              right: 12,
-              top: 60 + mq.padding.top,
+              left: side,
+              right: side,
+              top: (desk ? 54 : 60) + mq.padding.top,
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 150),
                 switchInCurve: Z.ease,
@@ -2033,8 +2134,8 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             // Composer: the reply chip, the files waiting to go, and the field with its buttons.
             Positioned(
-              left: 12,
-              right: 12,
+              left: side,
+              right: side,
               bottom: bottom,
               child: _MeasureHeight(
                 onHeight: (h) {
