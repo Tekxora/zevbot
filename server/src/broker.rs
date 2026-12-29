@@ -5353,6 +5353,12 @@ pub async fn execute_tool_from_call(
     if name == "server_shell" && !bot_has_server_admin(bot) {
         return Err("This bot does not have server_shell permission.".into());
     }
+    let allowed = call_tool_catalog(bot)
+        .iter()
+        .any(|item| item["function"]["name"].as_str() == Some(name));
+    if !allowed {
+        return Err(format!("Tool '{name}' is not available for bot '{}'.", bot.name));
+    }
     crate::dsml::repair_arguments(&mut args);
     let mut images = Vec::new();
     let res = tool(app, bot, name, args, &mut images).await?;

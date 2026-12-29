@@ -2379,6 +2379,11 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
         }
     }
 
+    for (_, t) in active_tools.drain() {
+        if !t.keep_on_cancel {
+            t.abort.abort();
+        }
+    }
     call_ended.store(true, Ordering::Relaxed);
     save_call_summary(&app, &bot_id, &bot.name, &call_log);
 }
@@ -2617,6 +2622,32 @@ mod tests {
             &json!({"action": "file_delete", "params_json": "{\"path\":\"/tmp/x\"}"}),
         ).await;
         assert!(deny_res["error"].as_str().unwrap_or("").contains("denied"));
+
+        // 6. Per-bot permission enforcement: non-admin bot cannot call server_shell,
+        // and no bot can invoke internal chat-only tools (plan/enable_tools) via run_tool
+        let writer = app.db.create_bot("Writer", "#888888", "circle", "claude", None, false);
+        let (ss_res, _) = execute_call_tool(
+            &app,
+            &writer.id,
+            "run_tool",
+            &json!({"name": "server_shell", "args_json": r#"{"command":"id","reason":"test"}"#}),
+        ).await;
+        assert!(
+            ss_res["error"].as_str().unwrap_or("").contains("server_shell permission"),
+            "expected server_shell denial for Writer, got: {ss_res}"
+        );
+        for forbidden in ["plan", "update", "enable_tools", "investigate", "nonexistent_tool"] {
+            let (forb_res, _) = execute_call_tool(
+                &app,
+                &zev.id,
+                "run_tool",
+                &json!({"name": forbidden, "args_json": "{}"}),
+            ).await;
+            assert!(
+                forb_res["error"].as_str().unwrap_or("").contains("not available"),
+                "expected {forbidden} to be blocked, got: {forb_res}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
