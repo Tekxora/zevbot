@@ -988,6 +988,7 @@ pub async fn publish_with_settings(
                 "source_info": { "source": "PULL_FROM_URL", "video_url": video }
             })
         } else {
+            let _ = crate::storage::ensure_any_bot_output_local(app, &[], video).await;
             let Some(path) = resolve_local(app, video) else {
                 return Outcome::Browser(format!("Could not find the video file {video}"));
             };
@@ -1034,7 +1035,10 @@ pub async fn publish_with_settings(
         {
             if m.starts_with("https://") {
                 photos.push(m.clone());
-            } else if let Some(path) = resolve_local(app, m) {
+            } else if let Some(path) = {
+                let _ = crate::storage::ensure_any_bot_output_local(app, &[], m).await;
+                resolve_local(app, m)
+            } {
                 match stage_public(app, &path).await {
                     Ok(url) => photos.push(url),
                     Err(why) => return Outcome::Browser(why),

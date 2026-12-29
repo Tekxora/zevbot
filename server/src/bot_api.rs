@@ -91,6 +91,7 @@ pub async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>) -> 
     if let Some(screens) = app.screens.as_ref() {
         screens.remove(&id).await;
     }
+    crate::storage::delete_bot_objects(&app, &id).await;
     app.db.delete_bot(&id);
     app.send(json!({"type": "botDeleted", "botId": id}));
     Ok(done())

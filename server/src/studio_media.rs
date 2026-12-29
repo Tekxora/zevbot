@@ -71,8 +71,12 @@ fn row(app: &App, area: &str, id: &str) -> Res<(String, Option<String>, String)>
 }
 
 /// `GET /api/content/{videos|reels}/{id}/play`
-fn remote_object(app: &App, source: &str, bot: Option<&str>) -> Option<crate::storage::TrackedObject> {
+pub(crate) fn remote_object(app: &App, source: &str, bot: Option<&str>) -> Option<crate::storage::TrackedObject> {
     let source = source.trim();
+    let ext = source.rsplit('.').next()?.to_ascii_lowercase();
+    if !VIDEO.contains(&ext.as_str()) || source.split('/').any(|part| part == ".." || part.starts_with('.')) {
+        return None;
+    }
     if let Some(rest) = source.strip_prefix("media/reels/") {
         if !rest.contains('/') {
             return crate::storage::get_object(&app.db.conn(), &crate::storage::studio_key("reels", rest));
@@ -138,7 +142,16 @@ pub fn measure(app: &Arc<App>) {
     tokio::spawn(async move {
         let _turn = turn;
         for (id, source, bot) in todo {
-            let Some(path) = file(&app, &source, bot.as_deref()) else { continue };
+            let path = match file(&app, &source, bot.as_deref()) {
+                Some(p) => p,
+                None => match remote_object(&app, &source, bot.as_deref()) {
+                    Some(obj) => match crate::storage::ensure_local(&app, &obj.local_key).await {
+                        Ok(p) => p,
+                        Err(_) => continue,
+                    },
+                    None => continue,
+                },
+            };
             let (w, h, seconds) = size(&path).await.unwrap_or((0, 0, None));
             let _ = app.db.conn().execute(
                 "UPDATE content_videos SET width = ?1, height = ?2, duration_sec = COALESCE(duration_sec, ?3) WHERE id = ?4 AND source_url_or_path = ?5",

@@ -212,6 +212,7 @@ fn text(bytes: Vec<u8>) -> Result<Value, String> {
 }
 pub async fn apply(app: &AppState, bot: &Bot, v: &Value) -> Result<Value, String> {
     if let (Some("read"), Some(source)) = (v["operation"].as_str(), v["source"].as_str()) {
+        let _ = crate::storage::ensure_output_local(app, &bot.id, source).await;
         return text(read_named(app, &bot.id, source, true)?);
     }
     let p = path(v["path"].as_str().ok_or("Missing file path")?)?;
@@ -220,7 +221,14 @@ pub async fn apply(app: &AppState, bot: &Bot, v: &Value) -> Result<Value, String
     }
     let root = Dir::open_ambient_dir(&app.cfg.workspace, cap_std::ambient_authority())
         .map_err(|_| "Workspace unavailable")?;
-    let before = read(&root, p)?;
+    let mut before = read(&root, p)?;
+    if before.is_none()
+        && v["operation"] == "read"
+        && let Some(raw_path) = v["path"].as_str()
+        && crate::storage::ensure_named_local(app, &bot.id, raw_path, false).await.ok().flatten().is_some()
+    {
+        before = read(&root, p)?;
+    }
     let permissions = root.symlink_metadata(p).ok().map(|m| m.permissions());
     let operation = v["operation"].as_str().ok_or("Missing file operation")?;
     if operation == "read" {

@@ -720,7 +720,10 @@ async fn upload_thumbnail(
         let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("image/jpeg").to_string();
         let b = r.bytes().await.map_err(|e| format!("Could not read thumbnail bytes: {e}"))?.to_vec();
         (b, ct)
-    } else if let Some(path) = resolve_local_file(app, thumb) {
+    } else if let Some(path) = {
+        let _ = crate::storage::ensure_any_bot_output_local(app, &[], thumb).await;
+        resolve_local_file(app, thumb)
+    } {
         let b = tokio::fs::read(&path).await.map_err(|e| format!("Cannot read thumbnail file: {e}"))?;
         (b, image_mime(thumb).to_string())
     } else {
@@ -836,6 +839,12 @@ pub async fn publish_with_settings(
         Ok(c) => c,
         Err(why) => return Outcome::Browser(why),
     };
+    for m in media {
+        let low = m.to_lowercase();
+        if low.ends_with(".mp4") || low.ends_with(".mov") || low.ends_with(".webm") {
+            let _ = crate::storage::ensure_any_bot_output_local(app, &[], m).await;
+        }
+    }
     let Some(video_path) = find_video_file(app, media) else {
         return Outcome::Browser("YouTube upload requires a local .mp4/.mov/.webm video file".into());
     };

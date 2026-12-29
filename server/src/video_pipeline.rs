@@ -471,13 +471,15 @@ fn strip_outputs_prefix(s: &str) -> &str {
         .unwrap_or(s.trim())
 }
 
-fn resolve_clip(app: &AppState, bot_id: &str, raw: &str) -> Result<(PathBuf, String), String> {
+async fn resolve_clip(app: &AppState, bot_id: &str, raw: &str) -> Result<(PathBuf, String), String> {
     let rel = strip_outputs_prefix(raw);
+    let _ = crate::storage::ensure_output_local(app, bot_id, rel).await;
     if let Ok(p) = crate::broker_files::resolve_named(app, bot_id, rel, true) {
         if p.is_file() {
             return Ok((p, format!("/outputs/{rel}")));
         }
     }
+    let _ = crate::storage::ensure_named_local(app, bot_id, raw.trim(), false).await;
     if let Ok(p) = crate::broker_files::resolve_named(app, bot_id, raw.trim(), false) {
         if p.is_file() {
             return Ok((p, raw.trim().to_string()));
@@ -628,7 +630,7 @@ pub async fn run(
         if seg.duration_sec <= 0.05 || seg.duration_sec > 600.0 {
             return Err(format!("Invalid segment durationSec: {}", seg.duration_sec));
         }
-        let (host, display) = resolve_clip(app, &bot.id, &seg.source)?;
+        let (host, display) = resolve_clip(app, &bot.id, &seg.source).await?;
         if let Some(max_h) = v["maxRecordingAgeHours"].as_f64().filter(|h| *h > 0.0) {
             if display.contains("/recordings/") {
                 if let Ok(age) = std::fs::metadata(&host)
@@ -728,7 +730,7 @@ pub async fn run(
     }
 
     let vo_path = match v["voAudio"].as_str() {
-        Some(s) if !s.trim().is_empty() => Some(resolve_clip(app, &bot.id, s)?.0),
+        Some(s) if !s.trim().is_empty() => Some(resolve_clip(app, &bot.id, s).await?.0),
         _ => None,
     };
     let music_specs: Vec<MusicSpec> = if v["music"].is_array() {
@@ -738,7 +740,7 @@ pub async fn run(
     };
     let mut resolved_music: Vec<(MusicSpec, PathBuf)> = Vec::new();
     for m in music_specs {
-        let (p, _) = resolve_clip(app, &bot.id, &m.source)?;
+        let (p, _) = resolve_clip(app, &bot.id, &m.source).await?;
         resolved_music.push((m, p));
     }
     let sfx_specs: Vec<SfxSpec> = if v["sfx"].is_array() {
@@ -748,7 +750,7 @@ pub async fn run(
     };
     let mut resolved_sfx: Vec<(SfxSpec, PathBuf)> = Vec::new();
     for s in sfx_specs {
-        let (p, _) = resolve_clip(app, &bot.id, &s.source)?;
+        let (p, _) = resolve_clip(app, &bot.id, &s.source).await?;
         resolved_sfx.push((s, p));
     }
 

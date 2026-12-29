@@ -1265,6 +1265,7 @@ pub async fn run(app: &AppState, bot: &Bot, name: &str, v: &Value) -> Result<Val
     if let Some(path) = v[given].as_str().map(str::trim).filter(|p| p.starts_with('/'))
         && matches!(name, "content_update_reel" | "content_update_video")
         && crate::studio_media::file(app, path, Some(&bot.id)).is_none()
+        && crate::studio_media::remote_object(app, path, Some(&bot.id)).is_none()
     {
         return Err(format!("There is no video at {path}. Give the finished file's full path, /outputs/... or /workspace/..., ending in .mp4, .webm or .mov."));
     }

@@ -747,12 +747,13 @@ fn kind_of(name: &str) -> (&'static str, bool, bool) {
     }
 }
 
-fn find_media(app: &AppState, media: &[String]) -> Vec<(PathBuf, String)> {
+async fn find_media(app: &AppState, media: &[String]) -> Vec<(PathBuf, String)> {
     let mut out = vec![];
     for m in media {
         if m.starts_with("https://") {
             continue;
         }
+        let _ = crate::storage::ensure_any_bot_output_local(app, &[], m).await;
         if let Some(path) = resolve_local(app, m) {
             let name = path
                 .file_name()
@@ -963,7 +964,7 @@ pub async fn publish_with_settings(
         return Outcome::Failed("LinkedIn posts can be up to 3,000 characters".into());
     }
     let author = account.urn();
-    let files = find_media(app, media);
+    let files = find_media(app, media).await;
     let mut media_urn = None;
     if let Some((path, _name)) = files.iter().find(|(_, n)| kind_of(n).2) {
         let bytes = match tokio::fs::read(path).await {

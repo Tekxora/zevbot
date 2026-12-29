@@ -502,12 +502,13 @@ fn num(v: &Value, k: &str) -> Option<f64> {
 }
 
 /// Reads a file the model names (workspace `path`, or `source` in /outputs) up to MAX_UPLOAD.
-fn read_media(app: &AppState, bot: &Bot, v: &Value) -> Result<(String, String, Vec<u8>), String> {
+async fn read_media(app: &AppState, bot: &Bot, v: &Value) -> Result<(String, String, Vec<u8>), String> {
     let (name, scratch) = match (v["path"].as_str(), v["source"].as_str()) {
         (Some(p), None) => (p.trim_start_matches("/workspace/").to_string(), false),
         (None, Some(s)) => (s.trim_start_matches("/outputs/").to_string(), true),
         _ => return Err("Give either path (workspace file, e.g. a file the owner sent) or source (a file in /outputs)".into()),
     };
+    let _ = crate::storage::ensure_named_local(app, &bot.id, &name, scratch).await;
     let (file, len) = crate::broker_files::open_named(app, &bot.id, &name, scratch)?;
     if len > MAX_UPLOAD {
         return Err("The file is over 200 MB. Extract the audio first: ffmpeg -i in.mp4 -vn -ac 1 -ar 16000 -b:a 64k voice.mp3, then transcribe voice.mp3".into());
@@ -613,7 +614,7 @@ pub(crate) fn resolve_elevenlabs_key(data_dir: &std::path::Path) -> Option<Strin
     None
 }
 
-fn resolve_media_host_path(app: &AppState, bot: &Bot, v: &Value) -> Result<(String, String, std::path::PathBuf), String> {
+async fn resolve_media_host_path(app: &AppState, bot: &Bot, v: &Value) -> Result<(String, String, std::path::PathBuf), String> {
     let (name, scratch) = match (v["path"].as_str(), v["source"].as_str()) {
         (Some(p), None) => {
             if let Some(rel) = p.strip_prefix("/outputs/") {
@@ -625,6 +626,7 @@ fn resolve_media_host_path(app: &AppState, bot: &Bot, v: &Value) -> Result<(Stri
         (None, Some(s)) => (s.trim_start_matches("/outputs/").to_string(), true),
         _ => return Err("Give either path (workspace file) or source (a file in /outputs)".into()),
     };
+    let _ = crate::storage::ensure_named_local(app, &bot.id, &name, scratch).await;
     let host = crate::broker_files::resolve_named(app, &bot.id, &name, scratch)?;
     if !host.is_file() {
         return Err("Audio/video file not found".into());
@@ -756,7 +758,7 @@ pub(crate) async fn local_transcribe_whisper(host_path: &std::path::Path, lang: 
 }
 
 async fn transcribe(app: &AppState, bot: &Bot, v: &Value) -> Result<Value, String> {
-    let (file_name, shown, host_path) = resolve_media_host_path(app, bot, v)?;
+    let (file_name, shown, host_path) = resolve_media_host_path(app, bot, v).await?;
     let script = v["script"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let lang_opt = v["languageCode"].as_str().filter(|l| (2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_alphabetic()));
     let base = file_name.rsplit('/').next().unwrap_or("audio");
@@ -768,7 +770,7 @@ async fn transcribe(app: &AppState, bot: &Bot, v: &Value) -> Result<Value, Strin
         if !app.approve(&bot.id, Action::App, what, Some(&shown)).await {
             return Err("Transcription denied".into());
         }
-        let (_, _, bytes) = read_media(app, bot, v)?;
+        let (_, _, bytes) = read_media(app, bot, v).await?;
         let (url, fields, kind) = if let Some(s) = script {
             (format!("{}/v1/forced-alignment", api()), vec![("text", s.to_string())], "align")
         } else {

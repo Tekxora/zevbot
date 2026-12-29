@@ -5738,11 +5738,11 @@ function renderStoragePanel() {
         <input id="st-key-id" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.keyId)}" placeholder="${p === "backblaze" ? "004a1b2c3d..." : "AKIA..."}" />
       </div>
       <div class="settings-field">
-        <span title="Stored encrypted at rest (AES-256-GCM) and never returned">Secret Key</span>
+        <span title="Stored encrypted at rest (AES-256-GCM) and never returned. Re-enter if changing provider, endpoint, region, or key ID.">Secret Key</span>
         <input id="st-secret" class="storage-input" type="password" autocomplete="new-password" value="${esc(storageDraft.secretKey)}" placeholder="${esc(secretPh)}" />
       </div>
       <div class="settings-field">
-        <span title="Target S3 bucket name (3–63 lowercase letters, numbers, hyphens, dots)">Bucket</span>
+        <span title="Target bucket name (Backblaze B2: 6–50 letters/numbers/hyphens; Wasabi: 3–63 lowercase letters/numbers/hyphens/dots)">Bucket</span>
         <input id="st-bucket" class="storage-input" type="text" autocomplete="off" spellcheck="false" value="${esc(storageDraft.bucket)}" placeholder="my-zevbot-bucket" />
       </div>
       <div class="settings-field">
@@ -5762,7 +5762,7 @@ function renderStoragePanel() {
     <h3 class="settings-group">Local cache &amp; offload</h3>
     <div class="settings-card">
       <div class="settings-field">
-        <span title="Off by default. When enabled, removes local copies only after checksum &amp; remote verification">Auto-evict local copies</span>
+        <span title="Off by default. Offloads only Library files, Studio media, and finished bot deliverables (>=256 KiB) after ETag &amp; SHA-256 verification — never tools, models, git repos, or source trees.">Auto-evict local copies</span>
         <div>${picker("Auto-evict", [
           { id: "off", label: "Off (keep local)" },
           { id: "on", label: "On (offload old files)" },

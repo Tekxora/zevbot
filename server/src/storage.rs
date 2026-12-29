@@ -1,30 +1,37 @@
 //! External object storage (Backblaze B2 & Wasabi) for ZevBot.
 //!
 //! - Secrets are sealed at rest with AES-256-GCM via `vault::seal` in `<data_dir>/storage.json`,
-//!   never returned to clients and never logged.
-//! - Tracks synced/offloaded files in SQLite (`storage_objects`).
+//!   never returned to clients, never logged, and never reused against a changed endpoint/provider/key.
+//! - Tracks synced/offloaded files in SQLite (`storage_objects`) with SHA-256, ETag, versionId, and mtime.
+//! - Bot outputs (`outputs/<bot>/...`) use a strict safe allowlist (finished media & deliverables >= 256 KiB),
+//!   never touching installed tools, SDKs, AI models, git repos, databases, source trees, or frame sequences.
 //! - Serves remote-only files transparently through Zev's authenticated routes with full HTTP Range
-//!   support for video seeking, plus atomic SHA-256-verified local restore.
+//!   support for video seeking, plus atomic symlink-safe SHA-256-verified local restore (0o700/0o600).
 //! - Eviction is OFF by default and strictly opt-in; a local file is NEVER removed until its
-//!   size + SHA-256 are verified locally and confirmed present with matching size in the bucket.
+//!   (size, mtime, inode, dev), SHA-256, and remote HEAD size + ETag/checksum all match.
 
-use crate::s3::{self, Provider, S3Client, S3Config};
+use crate::s3::{self, ObjectMeta, Provider, S3Client, S3Config};
 use crate::{ApiError, AppState, Res, bad, not_found, owner_request, runner::App, vault};
+use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncReadExt;
 
+/// Minimum file size for bot output deliverables (`outputs/<bot>/...`) to be synced/evicted.
+/// Library files and Content Studio media are explicitly published deliverables and have no size floor.
+pub const MIN_OUTPUT_OFFLOAD_BYTES: u64 = 256 * 1024;
+
+/// Directories never entered when scanning bot outputs.
 const EXCLUDED_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -33,6 +40,7 @@ const EXCLUDED_DIRS: &[&str] = &[
     "build",
     ".venv",
     "venv",
+    "env",
     "__pycache__",
     ".cache",
     ".npm",
@@ -45,7 +53,72 @@ const EXCLUDED_DIRS: &[&str] = &[
     "vault",
     "android-updates",
     "screens",
+    // Tool installs, SDKs, browsers, AI models, libs, repos, databases, frame sequences, scratch:
+    "tools",
+    "bin",
+    "sdk",
+    "jdk",
+    "jre",
+    "android-sdk",
+    "blender",
+    "chromium",
+    "chrome",
+    "pw",
+    "playwright",
+    "browsers",
+    "models",
+    "checkpoints",
+    "weights",
+    "pylib",
+    "bpylib",
+    "site-packages",
+    "lib",
+    "lib64",
+    "repos",
+    "dbroot",
+    "mysql-files",
+    "mysqlrun",
+    "harness",
+    "frames",
+    "frame_seq",
+    "sequences",
+    "img_seq",
+    "tmp",
+    "temp",
+    "cache",
 ];
+
+/// Files whose presence indicates a source/project/environment tree that must never be evicted.
+const PROJECT_MARKERS: &[&str] = &[
+    ".git",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "pubspec.yaml",
+    "pyvenv.cfg",
+    "CMakeLists.txt",
+    "composer.json",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "requirements.txt",
+    "setup.py",
+];
+
+/// Finished media and deliverable extensions allowed for bot output offloading.
+const ALLOWED_OUTPUT_EXTS: &[&str] = &[
+    "mp4", "mov", "mkv", "webm", "m4v", "avi",
+    "mp3", "wav", "m4a", "ogg", "oga", "flac", "aac",
+    "png", "jpg", "jpeg", "webp", "gif",
+    "pdf", "zip",
+];
+
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
+
+const SELECT_COLS: &str = "local_key, category, bot_id, remote_key, provider, bucket,
+    size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at,
+    remote_etag, version_id, local_mtime";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,6 +172,9 @@ pub struct TrackedObject {
     pub uploaded_at: i64,
     pub last_accessed_at: i64,
     pub evicted_at: Option<i64>,
+    pub remote_etag: String,
+    pub version_id: String,
+    pub local_mtime: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -127,15 +203,11 @@ pub struct StorageUsage {
     pub local_cached_bytes: u64,
     pub remote_only_count: u64,
     pub remote_only_bytes: u64,
-    pub local_eligible_bytes: u64,
 }
 
-static IO_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static JOB_STATUS: OnceLock<Mutex<JobStatus>> = OnceLock::new();
-static JOB_CANCEL: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-
 fn job_status() -> &'static Mutex<JobStatus> {
-    JOB_STATUS.get_or_init(|| {
+    static STATUS: OnceLock<Mutex<JobStatus>> = OnceLock::new();
+    STATUS.get_or_init(|| {
         Mutex::new(JobStatus {
             state: "idle".into(),
             ..Default::default()
@@ -144,7 +216,8 @@ fn job_status() -> &'static Mutex<JobStatus> {
 }
 
 fn job_cancel() -> &'static Arc<AtomicBool> {
-    JOB_CANCEL.get_or_init(|| Arc::new(AtomicBool::new(false)))
+    static CANCEL: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    CANCEL.get_or_init(|| Arc::new(AtomicBool::new(false)))
 }
 
 fn now_unix() -> i64 {
@@ -154,7 +227,7 @@ fn now_unix() -> i64 {
         .as_secs() as i64
 }
 
-/// Initializes the `storage_objects` SQLite table. Idempotent.
+/// Initializes the `storage_objects` SQLite table and applies additive column migrations. Idempotent.
 pub fn init(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS storage_objects (
@@ -170,12 +243,24 @@ pub fn init(db: &Connection) -> rusqlite::Result<()> {
             local_present INTEGER NOT NULL DEFAULT 1,
             uploaded_at INTEGER NOT NULL,
             last_accessed_at INTEGER NOT NULL,
-            evicted_at INTEGER
+            evicted_at INTEGER,
+            remote_etag TEXT NOT NULL DEFAULT '',
+            version_id TEXT NOT NULL DEFAULT '',
+            local_mtime INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_storage_objects_bot ON storage_objects(bot_id);
         CREATE INDEX IF NOT EXISTS idx_storage_objects_local ON storage_objects(local_present, last_accessed_at);
         CREATE INDEX IF NOT EXISTS idx_storage_objects_cat ON storage_objects(category, bot_id);",
-    )
+    )?;
+    // Safe additive migrations for DBs created before hardening columns existed.
+    for ddl in [
+        "ALTER TABLE storage_objects ADD COLUMN remote_etag TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE storage_objects ADD COLUMN version_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE storage_objects ADD COLUMN local_mtime INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = db.execute(ddl, []);
+    }
+    Ok(())
 }
 
 pub fn load(data: &Path) -> StoredStorage {
@@ -249,31 +334,39 @@ pub fn studio_key(kind: &str, file: &str) -> String {
     format!("studio/{kind}/{file}")
 }
 
-/// Resolves a canonical `local_key` back to its host filesystem path.
-pub fn local_path_for_key(app: &App, local_key: &str) -> Option<PathBuf> {
+/// Resolves a canonical `local_key` to `(trusted_root, full_dest_path)` so restore can verify
+/// that no component from `trusted_root` down to `full_dest_path` is a symlink.
+pub fn local_root_and_path_for_key(app: &App, local_key: &str) -> Option<(PathBuf, PathBuf)> {
     if let Some(rest) = local_key.strip_prefix("library/") {
         let mut parts = rest.splitn(4, '/');
         let (bot, dir, id, name) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-        if !matches!(dir, "sent" | "received") || name.contains('/') || name.contains("..") {
+        if bot.is_empty()
+            || bot.contains("..")
+            || id.is_empty()
+            || id.contains("..")
+            || !matches!(dir, "sent" | "received")
+            || name.is_empty()
+            || name.contains('/')
+            || name.contains("..")
+        {
             return None;
         }
-        return Some(
-            app.cfg
-                .workspace
-                .join(".zev-files")
-                .join(bot)
-                .join(dir)
-                .join(id)
-                .join(name),
-        );
+        let root = app.cfg.workspace.join(".zev-files").join(bot);
+        let full = root.join(dir).join(id).join(name);
+        return Some((root, full));
     }
     if let Some(rest) = local_key.strip_prefix("outputs/") {
         let (bot, rel) = rest.split_once('/')?;
-        return crate::broker_files::resolve_named(app, bot, rel, true).ok();
+        if bot.is_empty() || bot.contains("..") || bot.contains('/') {
+            return None;
+        }
+        let full = crate::broker_files::resolve_named(app, bot, rel, true).ok()?;
+        let root = app.cfg.data_dir.join("outputs").join(bot);
+        return Some((root, full));
     }
     if let Some(rest) = local_key.strip_prefix("studio/") {
         let (kind, file) = rest.split_once('/')?;
-        if file.contains('/') || file.contains("..") {
+        if file.is_empty() || file.contains('/') || file.contains("..") {
             return None;
         }
         let dir = match kind {
@@ -282,9 +375,15 @@ pub fn local_path_for_key(app: &App, local_key: &str) -> Option<PathBuf> {
             "reels" => "reels",
             _ => return None,
         };
-        return Some(app.cfg.data_dir.join("media").join(dir).join(file));
+        let root = app.cfg.data_dir.join("media").join(dir);
+        return Some((root.clone(), root.join(file)));
     }
     None
+}
+
+/// Resolves a canonical `local_key` back to its host filesystem path.
+pub fn local_path_for_key(app: &App, local_key: &str) -> Option<PathBuf> {
+    local_root_and_path_for_key(app, local_key).map(|(_, p)| p)
 }
 
 // ---------- SQLite Helpers ----------
@@ -293,8 +392,9 @@ pub fn upsert_object(db: &Connection, obj: &TrackedObject) -> rusqlite::Result<(
     db.execute(
         "INSERT INTO storage_objects (
             local_key, category, bot_id, remote_key, provider, bucket,
-            size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at,
+            remote_etag, version_id, local_mtime
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
         ON CONFLICT(local_key) DO UPDATE SET
             remote_key = excluded.remote_key,
             provider = excluded.provider,
@@ -305,7 +405,10 @@ pub fn upsert_object(db: &Connection, obj: &TrackedObject) -> rusqlite::Result<(
             local_present = excluded.local_present,
             uploaded_at = excluded.uploaded_at,
             last_accessed_at = excluded.last_accessed_at,
-            evicted_at = excluded.evicted_at",
+            evicted_at = excluded.evicted_at,
+            remote_etag = excluded.remote_etag,
+            version_id = excluded.version_id,
+            local_mtime = excluded.local_mtime",
         params![
             obj.local_key,
             obj.category,
@@ -320,22 +423,20 @@ pub fn upsert_object(db: &Connection, obj: &TrackedObject) -> rusqlite::Result<(
             obj.uploaded_at,
             obj.last_accessed_at,
             obj.evicted_at,
+            obj.remote_etag,
+            obj.version_id,
+            obj.local_mtime,
         ],
     )?;
     Ok(())
 }
 
 pub fn get_object(db: &Connection, local_key: &str) -> Option<TrackedObject> {
-    db.query_row(
-        "SELECT local_key, category, bot_id, remote_key, provider, bucket,
-                size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-         FROM storage_objects WHERE local_key = ?1",
-        [local_key],
-        row_to_object,
-    )
-    .optional()
-    .ok()
-    .flatten()
+    let sql = format!("SELECT {SELECT_COLS} FROM storage_objects WHERE local_key = ?1");
+    db.query_row(&sql, [local_key], row_to_object)
+        .optional()
+        .ok()
+        .flatten()
 }
 
 pub fn find_library_object(
@@ -345,24 +446,17 @@ pub fn find_library_object(
     id: &str,
 ) -> Option<TrackedObject> {
     let prefix = format!("library/{bot}/{direction}/{id}/");
-    db.query_row(
-        "SELECT local_key, category, bot_id, remote_key, provider, bucket,
-                size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-         FROM storage_objects WHERE local_key LIKE ?1 LIMIT 1",
-        [format!("{prefix}%")],
-        row_to_object,
-    )
-    .optional()
-    .ok()
-    .flatten()
+    let sql = format!("SELECT {SELECT_COLS} FROM storage_objects WHERE local_key LIKE ?1 LIMIT 1");
+    db.query_row(&sql, [format!("{prefix}%")], row_to_object)
+        .optional()
+        .ok()
+        .flatten()
 }
 
 pub fn list_library_objects(db: &Connection, bot: &str) -> Vec<TrackedObject> {
-    let Ok(mut stmt) = db.prepare(
-        "SELECT local_key, category, bot_id, remote_key, provider, bucket,
-                size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-         FROM storage_objects WHERE category = 'library' AND bot_id = ?1",
-    ) else {
+    let sql =
+        format!("SELECT {SELECT_COLS} FROM storage_objects WHERE category = 'library' AND bot_id = ?1");
+    let Ok(mut stmt) = db.prepare(&sql) else {
         return Vec::new();
     };
     stmt.query_map([bot], row_to_object)
@@ -373,17 +467,46 @@ pub fn list_library_objects(db: &Connection, bot: &str) -> Vec<TrackedObject> {
 
 pub fn list_browser_output_objects(db: &Connection, bot: &str, kind: &str) -> Vec<TrackedObject> {
     let prefix = format!("outputs/{bot}/{kind}/");
-    let Ok(mut stmt) = db.prepare(
-        "SELECT local_key, category, bot_id, remote_key, provider, bucket,
-                size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-         FROM storage_objects WHERE category = 'output' AND bot_id = ?1 AND local_key LIKE ?2",
-    ) else {
+    let sql = format!(
+        "SELECT {SELECT_COLS} FROM storage_objects WHERE category = 'output' AND bot_id = ?1 AND local_key LIKE ?2"
+    );
+    let Ok(mut stmt) = db.prepare(&sql) else {
         return Vec::new();
     };
     stmt.query_map(params![bot, format!("{prefix}%")], row_to_object)
         .ok()
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
+}
+
+/// Lists tracked objects visible to a bot (its own `/outputs/...` and `sent` library files).
+pub fn list_bot_objects(db: &Connection, bot: &str, remote_only: bool) -> Vec<TrackedObject> {
+    let sql = if remote_only {
+        format!(
+            "SELECT {SELECT_COLS} FROM storage_objects
+             WHERE bot_id = ?1 AND local_present = 0
+             ORDER BY uploaded_at DESC LIMIT 200"
+        )
+    } else {
+        format!(
+            "SELECT {SELECT_COLS} FROM storage_objects
+             WHERE bot_id = ?1
+             ORDER BY local_present ASC, uploaded_at DESC LIMIT 200"
+        )
+    };
+    let Ok(mut stmt) = db.prepare(&sql) else {
+        return Vec::new();
+    };
+    let rows: Vec<TrackedObject> = stmt
+        .query_map([bot], row_to_object)
+        .ok()
+        .map(|r| r.flatten().collect())
+        .unwrap_or_default();
+    // Never expose owner-private 'received' library files to bot tools.
+    let recv_prefix = format!("library/{bot}/received/");
+    rows.into_iter()
+        .filter(|o| !o.local_key.starts_with(&recv_prefix))
+        .collect()
 }
 
 pub fn touch_accessed(db: &Connection, local_key: &str) {
@@ -409,7 +532,42 @@ pub fn set_local_present(db: &Connection, local_key: &str, present: bool) {
 }
 
 pub fn delete_record(db: &Connection, local_key: &str) {
-    let _ = db.execute("DELETE FROM storage_objects WHERE local_key = ?1", [local_key]);
+    let _ = db.execute(
+        "DELETE FROM storage_objects WHERE local_key = ?1",
+        [local_key],
+    );
+}
+
+/// Removes all tracked storage records for a deleted bot and deletes its remote objects.
+pub async fn delete_bot_objects(app: &AppState, bot: &str) {
+    let objs: Vec<TrackedObject> = {
+        let db = app.db.conn();
+        let sql = format!("SELECT {SELECT_COLS} FROM storage_objects WHERE bot_id = ?1");
+        let rows = db
+            .prepare(&sql)
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([bot], row_to_object)
+                    .ok()
+                    .map(|r| r.flatten().collect())
+            })
+            .unwrap_or_default();
+        let _ = db.execute("DELETE FROM storage_objects WHERE bot_id = ?1", [bot]);
+        rows
+    };
+    if objs.is_empty() {
+        return;
+    }
+    let cfg = load(&app.cfg.data_dir);
+    if !is_remote_enabled(&cfg) {
+        return;
+    }
+    if let Ok(client) = build_client(&cfg).await {
+        for obj in objs {
+            let vid = (!obj.version_id.is_empty()).then_some(obj.version_id.as_str());
+            let _ = client.delete_object_version(&obj.remote_key, vid).await;
+        }
+    }
 }
 
 pub fn usage_stats(db: &Connection) -> StorageUsage {
@@ -423,24 +581,22 @@ pub fn usage_stats(db: &Connection) -> StorageUsage {
             COALESCE(SUM(CASE WHEN local_present = 0 THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN local_present = 0 THEN size_bytes ELSE 0 END), 0)
          FROM storage_objects",
-    ) {
-        if let Ok(row) = stmt.query_row([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, i64>(5)?,
-            ))
-        }) {
-            u.synced_count = row.0.max(0) as u64;
-            u.remote_bytes = row.1.max(0) as u64;
-            u.local_cached_count = row.2.max(0) as u64;
-            u.local_cached_bytes = row.3.max(0) as u64;
-            u.remote_only_count = row.4.max(0) as u64;
-            u.remote_only_bytes = row.5.max(0) as u64;
-        }
+    ) && let Ok(row) = stmt.query_row([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, i64>(5)?,
+        ))
+    }) {
+        u.synced_count = row.0.max(0) as u64;
+        u.remote_bytes = row.1.max(0) as u64;
+        u.local_cached_count = row.2.max(0) as u64;
+        u.local_cached_bytes = row.3.max(0) as u64;
+        u.remote_only_count = row.4.max(0) as u64;
+        u.remote_only_bytes = row.5.max(0) as u64;
     }
     u
 }
@@ -460,52 +616,232 @@ fn row_to_object(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackedObject> {
         uploaded_at: r.get(10)?,
         last_accessed_at: r.get(11)?,
         evicted_at: r.get(12)?,
+        remote_etag: r.get::<_, String>(13).unwrap_or_default(),
+        version_id: r.get::<_, String>(14).unwrap_or_default(),
+        local_mtime: r.get::<_, i64>(15).unwrap_or(0),
     })
 }
 
-// ---------- File Hashing & Filtering ----------
+// ---------- File Snapshot, Checksums & Safe Output Allowlist ----------
 
-pub async fn file_sha256_and_size(path: &Path) -> Result<(String, u64), String> {
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|_| "Cannot open local file".to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = file
-            .read(&mut buf)
-            .await
-            .map_err(|_| "Failed reading local file".to_string())?;
-        if n == 0 {
-            break;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    size: u64,
+    mtime_secs: i64,
+    mtime_nanos: u32,
+    ino: u64,
+    dev: u64,
+}
+
+fn file_identity(meta: &std::fs::Metadata) -> FileIdentity {
+    let dur = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    let (ino, dev) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.dev())
+    };
+    #[cfg(not(unix))]
+    let (ino, dev) = (0u64, 0u64);
+    FileIdentity {
+        size: meta.len(),
+        mtime_secs: dur.as_secs() as i64,
+        mtime_nanos: dur.subsec_nanos(),
+        ino,
+        dev,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FileSnapshot {
+    ident: FileIdentity,
+    sha256: String,
+    expected_etag: String,
+}
+
+/// Computes SHA-256 and exact S3 ETag (single-part MD5 or multipart MD5-of-part-MD5s)
+/// on a blocking thread, verifying file identity didn't change while reading.
+async fn snapshot_and_hash(path: &Path) -> Result<FileSnapshot, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<FileSnapshot, String> {
+        let meta_before =
+            std::fs::symlink_metadata(&path).map_err(|_| "Local file not found".to_string())?;
+        if !meta_before.is_file() {
+            return Err("Not a regular file".into());
         }
-        hasher.update(&buf[..n]);
-        total += n as u64;
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    Ok((hex, total))
+        let ident_before = file_identity(&meta_before);
+        let multipart = ident_before.size > s3::MULTIPART_THRESHOLD;
+
+        let mut file =
+            std::fs::File::open(&path).map_err(|_| "Cannot open local file".to_string())?;
+        let mut sha = Sha256::new();
+        let mut single_md5 = s3::Md5::new();
+        let mut part_md5 = s3::Md5::new();
+        let mut part_md5s = Vec::<u8>::new();
+        let mut part_filled = 0usize;
+        let mut part_count = 0u32;
+        let mut total = 0u64;
+        let mut buf = vec![0u8; 256 * 1024];
+
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|_| "Failed reading local file".to_string())?;
+            if n == 0 {
+                break;
+            }
+            let slice = &buf[..n];
+            sha.update(slice);
+            total += n as u64;
+            if !multipart {
+                single_md5.update(slice);
+            } else {
+                let mut pos = 0;
+                while pos < slice.len() {
+                    let room = s3::MULTIPART_PART_SIZE - part_filled;
+                    let take = room.min(slice.len() - pos);
+                    part_md5.update(&slice[pos..pos + take]);
+                    part_filled += take;
+                    pos += take;
+                    if part_filled == s3::MULTIPART_PART_SIZE {
+                        let d = std::mem::replace(&mut part_md5, s3::Md5::new()).finalize();
+                        part_md5s.extend_from_slice(&d);
+                        part_count += 1;
+                        part_filled = 0;
+                    }
+                }
+            }
+        }
+        if multipart && part_filled > 0 {
+            let d = part_md5.finalize();
+            part_md5s.extend_from_slice(&d);
+            part_count += 1;
+        }
+
+        let meta_after =
+            std::fs::symlink_metadata(&path).map_err(|_| "Local file disappeared".to_string())?;
+        let ident_after = file_identity(&meta_after);
+        if ident_after != ident_before || total != ident_before.size {
+            return Err("Local file changed while reading".into());
+        }
+
+        let sha256 = s3::hex_lower(&sha.finalize());
+        let expected_etag = if multipart {
+            format!("{}-{part_count}", s3::md5_hex(&part_md5s))
+        } else {
+            s3::hex_lower(&single_md5.finalize())
+        };
+
+        Ok(FileSnapshot {
+            ident: ident_before,
+            sha256,
+            expected_etag,
+        })
+    })
+    .await
+    .map_err(|_| "Background hashing task failed".to_string())?
 }
 
 pub fn is_excluded_component(name: &str) -> bool {
     if name.is_empty() || name.starts_with('.') {
         return true;
     }
-    if EXCLUDED_DIRS.contains(&name) {
+    let low = name.to_ascii_lowercase();
+    if EXCLUDED_DIRS.contains(&low.as_str()) {
         return true;
     }
-    let low = name.to_ascii_lowercase();
     low.ends_with(".tmp")
         || low.ends_with(".part")
         || low.ends_with(".sqlite")
         || low.ends_with(".sqlite-wal")
         || low.ends_with(".sqlite-shm")
         || low.ends_with(".db")
+        || low.ends_with(".onnx")
+        || low.ends_with(".bundle")
+        || low.ends_with(".pack")
+        || low.ends_with(".so")
+        || low.ends_with(".dylib")
+        || low.ends_with(".dll")
+        || low.ends_with(".blend")
+}
+
+/// Detects numbered image frame sequences (e.g. `frame_0001.png`, `00042.jpg`, `shot-0120.webp`)
+/// inside `work/` so render intermediates are never individually offloaded or evicted.
+fn is_frame_sequence_image(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let in_work = parts.iter().any(|p| p.eq_ignore_ascii_case("work"));
+    if !in_work {
+        return false;
+    }
+    let Some(file) = parts.last() else {
+        return false;
+    };
+    let Some((stem, ext)) = file.rsplit_once('.') else {
+        return false;
+    };
+    if !IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()) {
+        return false;
+    }
+    let trailing_digits = stem
+        .bytes()
+        .rev()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if trailing_digits < 3 {
+        return false;
+    }
+    let prefix = &stem[..stem.len() - trailing_digits];
+    let p_low = prefix.to_ascii_lowercase();
+    prefix.is_empty()
+        || p_low.ends_with('_')
+        || p_low.ends_with('-')
+        || p_low.ends_with("frame")
+        || p_low.ends_with("img")
+        || p_low == "f"
+}
+
+/// Strict allowlist for bot output files (`outputs/<bot>/<rel>`).
+/// Only finished media/deliverable files >= MIN_OUTPUT_OFFLOAD_BYTES outside all excluded dirs
+/// and frame sequences are eligible for sync & eviction.
+pub fn is_eligible_output_rel(rel: &str, size: u64) -> bool {
+    if size < MIN_OUTPUT_OFFLOAD_BYTES || rel.is_empty() {
+        return false;
+    }
+    for comp in rel.split('/') {
+        if is_excluded_component(comp) {
+            return false;
+        }
+    }
+    let ext = rel
+        .rsplit('/')
+        .next()
+        .and_then(|f| f.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ALLOWED_OUTPUT_EXTS.contains(&ext.as_str()) {
+        return false;
+    }
+    if is_frame_sequence_image(rel) {
+        return false;
+    }
+    true
+}
+
+pub fn is_eligible_output_key(local_key: &str, size: u64) -> bool {
+    let Some(rest) = local_key.strip_prefix("outputs/") else {
+        return false;
+    };
+    let Some((_, rel)) = rest.split_once('/') else {
+        return false;
+    };
+    is_eligible_output_rel(rel, size)
+}
+
+fn dir_is_project_or_env(path: &Path) -> bool {
+    PROJECT_MARKERS.iter().any(|m| path.join(m).exists())
 }
 
 fn guess_content_type(name: &str) -> &'static str {
@@ -514,10 +850,13 @@ fn guess_content_type(name: &str) -> &'static str {
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
         "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
+        "m4a" | "aac" => "audio/mp4",
         "wav" => "audio/wav",
         "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -530,9 +869,46 @@ fn guess_content_type(name: &str) -> &'static str {
     }
 }
 
+/// Verifies remote HEAD metadata matches both exact byte size AND cryptographic content
+/// (ETag MD5 / multipart ETag, and/or `x-amz-meta-zev-sha256` custom metadata).
+fn verify_remote_integrity(
+    head: &ObjectMeta,
+    expected_size: u64,
+    expected_sha256: &str,
+    expected_etag: &str,
+    tracked_etag: &str,
+) -> Result<(), String> {
+    if head.size != expected_size {
+        return Err(format!(
+            "Remote object size mismatch (local {expected_size}, remote {})",
+            head.size
+        ));
+    }
+    if let Some(ref remote_sha) = head.meta_sha256
+        && !remote_sha.is_empty()
+        && !remote_sha.eq_ignore_ascii_case(expected_sha256)
+    {
+        return Err("Remote object SHA-256 metadata mismatch".into());
+    }
+    let etag_ok = head.etag.as_deref().is_some_and(|e| {
+        let clean = e.trim_matches('"');
+        (!expected_etag.is_empty() && clean.eq_ignore_ascii_case(expected_etag))
+            || (!tracked_etag.is_empty() && clean.eq_ignore_ascii_case(tracked_etag))
+    });
+    let sha_ok = head
+        .meta_sha256
+        .as_deref()
+        .is_some_and(|s| !s.is_empty() && s.eq_ignore_ascii_case(expected_sha256));
+    if !etag_ok && !sha_ok {
+        return Err("Remote object ETag/checksum did not match local file".into());
+    }
+    Ok(())
+}
+
 // ---------- Upload / Delete Hooks ----------
 
-/// Uploads a single local file to the configured remote bucket and records it in SQLite.
+/// Uploads a single local file to the configured remote bucket, verifies remote integrity via HEAD,
+/// checks the local file did not change during upload, and records it in SQLite.
 pub async fn sync_single_file(
     app: &AppState,
     client: &S3Client,
@@ -541,47 +917,67 @@ pub async fn sync_single_file(
     bot_id: &str,
     path: &Path,
 ) -> Result<TrackedObject, String> {
-    let meta = tokio::fs::symlink_metadata(path)
-        .await
-        .map_err(|_| "Local file not found".to_string())?;
-    if !meta.is_file() {
-        return Err("Not a regular file".into());
-    }
-    let (sha, size) = file_sha256_and_size(path).await?;
-    // Idempotent: if already synced to the same provider+bucket with identical size and sha256, skip upload.
-    if let Some(existing) = get_object(&app.db.conn(), local_key)
+    let snap = snapshot_and_hash(path).await?;
+    // Idempotent: if already synced to the same provider+bucket with identical size, sha256, and verified ETag, skip upload.
+    if let Some(mut existing) = get_object(&app.db.conn(), local_key)
         && existing.provider == client.config().provider.as_str()
         && existing.bucket == client.config().bucket
-        && existing.size_bytes == size
-        && existing.sha256 == sha
+        && existing.size_bytes == snap.ident.size
+        && existing.sha256.eq_ignore_ascii_case(&snap.sha256)
+        && !existing.remote_etag.is_empty()
     {
-        if !existing.local_present {
-            set_local_present(&app.db.conn(), local_key, true);
+        if !existing.local_present || existing.local_mtime != snap.ident.mtime_secs {
+            existing.local_present = true;
+            existing.local_mtime = snap.ident.mtime_secs;
+            existing.evicted_at = None;
+            existing.last_accessed_at = now_unix();
+            let _ = upsert_object(&app.db.conn(), &existing);
         }
         return Ok(existing);
     }
 
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let content_type = guess_content_type(name);
     let remote_key = client.full_key(local_key);
-    let put = client.put_file(&remote_key, path, content_type).await?;
-    if put.size != size || !put.sha256.eq_ignore_ascii_case(&sha) {
+    let put = client
+        .put_file(&remote_key, path, content_type, Some(&snap.sha256))
+        .await?;
+    if put.size != snap.ident.size || !put.sha256.eq_ignore_ascii_case(&snap.sha256) {
         return Err("Uploaded file size or checksum did not match local file".into());
     }
-    // Verify via HEAD that the bucket persisted the exact byte length.
+
+    // Race check: make sure local file did not change while uploading.
+    let meta_post = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|_| "Local file disappeared during upload".to_string())?;
+    if file_identity(&meta_post) != snap.ident {
+        return Err("Local file changed during upload; skipping sync".into());
+    }
+
+    // Verify via HEAD that the bucket persisted the exact byte length AND ETag / SHA-256 metadata.
     let head = client
         .head_object(&remote_key)
         .await?
         .ok_or_else(|| "Uploaded object could not be verified in bucket".to_string())?;
-    if head.size != size {
-        return Err(format!(
-            "Remote object size mismatch after upload (local {size}, remote {})",
-            head.size
-        ));
-    }
+    let put_etag = put.etag.as_deref().unwrap_or("");
+    verify_remote_integrity(
+        &head,
+        snap.ident.size,
+        &snap.sha256,
+        &snap.expected_etag,
+        put_etag,
+    )?;
+
+    let recorded_etag = head
+        .etag
+        .clone()
+        .or(put.etag.clone())
+        .unwrap_or_else(|| snap.expected_etag.clone());
+    let recorded_version = head
+        .version_id
+        .clone()
+        .or(put.version_id.clone())
+        .unwrap_or_default();
 
     let now = now_unix();
     let obj = TrackedObject {
@@ -591,19 +987,22 @@ pub async fn sync_single_file(
         remote_key,
         provider: client.config().provider.as_str().to_string(),
         bucket: client.config().bucket.clone(),
-        size_bytes: size,
-        sha256: sha,
+        size_bytes: snap.ident.size,
+        sha256: snap.sha256,
         content_type: content_type.to_string(),
         local_present: true,
         uploaded_at: now,
         last_accessed_at: now,
         evicted_at: None,
+        remote_etag: recorded_etag,
+        version_id: recorded_version,
+        local_mtime: snap.ident.mtime_secs,
     };
-    upsert_object(&app.db.conn(), &obj).map_err(|e| format!("Failed recording object: {e}"))?;
+    upsert_object(&app.db.conn(), &obj).map_err(|e| format!("Cannot record synced object: {e}"))?;
     Ok(obj)
 }
 
-/// Spawns a background upload for a newly saved Library file when remote storage is enabled.
+/// Fire-and-forget upload hook called when a file is stored in the bot Library.
 pub fn notify_library_saved(
     app: &AppState,
     bot: &str,
@@ -620,42 +1019,55 @@ pub fn notify_library_saved(
     let bot = bot.to_string();
     let lk = library_key(&bot, direction, id, name);
     tokio::spawn(async move {
-        let Ok(client) = build_client(&cfg).await else {
-            return;
-        };
-        match sync_single_file(&app, &client, &lk, "library", &bot, &path).await {
-            Ok(_) => record_sync_result(&app.cfg.data_dir, None),
-            Err(e) => record_sync_result(&app.cfg.data_dir, Some(e)),
+        if let Ok(client) = build_client(&cfg).await {
+            let res = sync_single_file(&app, &client, &lk, "library", &bot, &path).await;
+            match res {
+                Ok(_) => record_sync_result(&app.cfg.data_dir, None),
+                Err(e) => record_sync_result(&app.cfg.data_dir, Some(e)),
+            }
         }
     });
 }
 
-/// Deletes a Library file from remote storage + DB when the owner deletes it.
+/// Removes a deleted Library file from remote storage and SQLite.
 pub async fn notify_library_deleted(app: &AppState, bot: &str, direction: &str, id: &str) {
-    let Some(obj) = find_library_object(&app.db.conn(), bot, direction, id) else {
+    let obj = find_library_object(&app.db.conn(), bot, direction, id);
+    let Some(obj) = obj else {
         return;
     };
-    let cfg = load(&app.cfg.data_dir);
-    if is_remote_enabled(&cfg)
-        && let Ok(client) = build_client(&cfg).await
-    {
-        let _ = client.delete_object(&obj.remote_key).await;
-    }
     delete_record(&app.db.conn(), &obj.local_key);
+    let cfg = load(&app.cfg.data_dir);
+    if !is_remote_enabled(&cfg) {
+        return;
+    }
+    if let Ok(client) = build_client(&cfg).await {
+        let vid = (!obj.version_id.is_empty()).then_some(obj.version_id.as_str());
+        let _ = client.delete_object_version(&obj.remote_key, vid).await;
+    }
 }
 
 // ---------- Transparent Restore & Range Serving ----------
 
-/// Ensures a tracked remote-only file is restored to its local path, verifying size & SHA-256.
+/// Ensures a tracked remote-only file is restored to its local path, verifying size & SHA-256,
+/// never following symlinks, and setting 0o700 dirs / 0o600 file permissions.
 pub async fn ensure_local(app: &AppState, local_key: &str) -> Result<PathBuf, String> {
-    let dest = local_path_for_key(app, local_key)
+    let (root, dest) = local_root_and_path_for_key(app, local_key)
         .ok_or_else(|| "Invalid storage key".to_string())?;
-    if tokio::fs::symlink_metadata(&dest)
-        .await
-        .is_ok_and(|m| m.is_file())
-    {
-        touch_accessed(&app.db.conn(), local_key);
-        return Ok(dest);
+    if let Ok(m) = tokio::fs::symlink_metadata(&dest).await {
+        if m.is_symlink() {
+            return Err("Refusing to access symlinked storage file".into());
+        }
+        if m.is_file() {
+            // If file was recreated locally while DB marked it evicted, mark local_present = 1.
+            if let Some(obj) = get_object(&app.db.conn(), local_key) {
+                if !obj.local_present {
+                    set_local_present(&app.db.conn(), local_key, true);
+                } else {
+                    touch_accessed(&app.db.conn(), local_key);
+                }
+            }
+            return Ok(dest);
+        }
     }
     let obj = get_object(&app.db.conn(), local_key)
         .ok_or_else(|| "File is not available in remote storage".to_string())?;
@@ -664,6 +1076,7 @@ pub async fn ensure_local(app: &AppState, local_key: &str) -> Result<PathBuf, St
     client
         .download_to_file(
             &obj.remote_key,
+            &root,
             &dest,
             Some(obj.size_bytes),
             Some(&obj.sha256),
@@ -671,6 +1084,95 @@ pub async fn ensure_local(app: &AppState, local_key: &str) -> Result<PathBuf, St
         .await?;
     set_local_present(&app.db.conn(), local_key, true);
     Ok(dest)
+}
+
+/// Transparently restores an offloaded bot `/outputs/<rel>` file if it is missing locally.
+pub async fn ensure_output_local(
+    app: &AppState,
+    bot: &str,
+    rel: &str,
+) -> Result<Option<PathBuf>, String> {
+    let clean = rel.trim_start_matches('/');
+    let key = output_key(bot, clean);
+    if let Ok(path) = crate::broker_files::resolve_named(app, bot, clean, true)
+        && tokio::fs::symlink_metadata(&path)
+            .await
+            .is_ok_and(|m| m.is_file())
+    {
+        if let Some(obj) = get_object(&app.db.conn(), &key) {
+            if !obj.local_present {
+                set_local_present(&app.db.conn(), &key, true);
+            } else {
+                touch_accessed(&app.db.conn(), &key);
+            }
+        }
+        return Ok(Some(path));
+    }
+    if get_object(&app.db.conn(), &key).is_some() {
+        let restored = ensure_local(app, &key).await?;
+        return Ok(Some(restored));
+    }
+    Ok(None)
+}
+
+/// Transparently restores a named bot file (workspace `.zev-files/<bot>/sent/...` or `/outputs/...`)
+/// if it was offloaded to remote storage.
+pub async fn ensure_named_local(
+    app: &AppState,
+    bot: &str,
+    name: &str,
+    scratch: bool,
+) -> Result<Option<PathBuf>, String> {
+    if scratch {
+        return ensure_output_local(app, bot, name).await;
+    }
+    // Check workspace library file: .zev-files/<bot>/sent/<id>/<name>
+    if let Some(rest) = name.trim_start_matches('/').strip_prefix(".zev-files/") {
+        let mut parts = rest.splitn(4, '/');
+        if let (Some(b), Some(dir), Some(id), Some(fname)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && dir == "sent"
+            && (bot.is_empty() || b == bot)
+        {
+            let key = library_key(b, dir, id, fname);
+            if get_object(&app.db.conn(), &key).is_some() {
+                let restored = ensure_local(app, &key).await?;
+                return Ok(Some(restored));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Transparently restores a remote-only `/outputs/...` file from any matching bot (checking `bot_hints` first).
+pub async fn ensure_any_bot_output_local(
+    app: &AppState,
+    bot_hints: &[String],
+    raw: &str,
+) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return None;
+    }
+    let rel = trimmed
+        .strip_prefix("/outputs/")
+        .or_else(|| trimmed.strip_prefix("outputs/"))
+        .unwrap_or_else(|| trimmed.trim_start_matches('/').trim_start_matches("workspace/"));
+    if rel.is_empty() || rel.contains("..") {
+        return None;
+    }
+    let mut bots: Vec<String> = bot_hints.to_vec();
+    for b in app.db.bots() {
+        if !bots.contains(&b.id) {
+            bots.push(b.id);
+        }
+    }
+    for b in bots {
+        if let Ok(Some(path)) = ensure_output_local(app, &b, rel).await {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// Serves a remote-only file through Zev's authenticated route.
@@ -703,7 +1205,6 @@ pub async fn serve_remote(
         Ok(r) => r,
     };
 
-    // If Range request, stream the exact requested range directly from S3.
     if let Some((start, end)) = range {
         let mut resp = client
             .get_object(&obj.remote_key, Some((start, end)))
@@ -738,7 +1239,6 @@ pub async fn serve_remote(
             .into_response());
     }
 
-    // Full download: transparently restore to local cache and serve from disk.
     if let Ok(local_path) = ensure_local(app, &obj.local_key).await
         && let Ok(file) = tokio::fs::File::open(&local_path).await
     {
@@ -746,7 +1246,6 @@ pub async fn serve_remote(
             .await;
     }
 
-    // Fallback: stream directly from S3.
     let mut resp = client
         .get_object(&obj.remote_key, None)
         .await
@@ -789,10 +1288,9 @@ struct CandidateFile {
     mtime: i64,
 }
 
-fn walk_eligible_files(
+fn walk_eligible_output_files(
     root: &Path,
     base_rel: &str,
-    category: &'static str,
     bot_id: &str,
     out: &mut Vec<CandidateFile>,
 ) {
@@ -817,40 +1315,45 @@ fn walk_eligible_files(
             format!("{base_rel}/{name}")
         };
         if meta.is_dir() {
-            // Skip git repositories even if .git is hidden inside a subfolder
-            if path.join(".git").exists() {
+            // Never enter source/project/repo/virtualenv trees.
+            if dir_is_project_or_env(&path) {
                 continue;
             }
-            walk_eligible_files(&path, &rel, category, bot_id, out);
+            walk_eligible_output_files(&path, &rel, bot_id, out);
         } else if meta.is_file() {
+            let size = meta.len();
+            if !is_eligible_output_rel(&rel, size) {
+                continue;
+            }
             let mtime = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            let local_key = match category {
-                "output" => output_key(bot_id, &rel),
-                _ => continue,
-            };
             out.push(CandidateFile {
-                local_key,
-                category,
+                local_key: output_key(bot_id, &rel),
+                category: "output",
                 bot_id: bot_id.to_string(),
                 path,
-                size: meta.len(),
+                size,
                 mtime,
             });
         }
     }
 }
 
-fn collect_all_candidates(app: &App, min_age_secs: i64) -> Vec<CandidateFile> {
+fn collect_all_candidates_blocking(
+    workspace: PathBuf,
+    data_dir: PathBuf,
+    active_bots: Vec<String>,
+    min_age_secs: i64,
+) -> Vec<CandidateFile> {
     let mut out = Vec::new();
     let cutoff = now_unix() - min_age_secs;
 
     // 1. Library files: <workspace>/.zev-files/<bot>/<sent|received>/<id>/<name>
-    let lib_root = app.cfg.workspace.join(".zev-files");
+    let lib_root = workspace.join(".zev-files");
     if let Ok(bots) = std::fs::read_dir(&lib_root) {
         for bot_entry in bots.flatten() {
             let bot = bot_entry.file_name().to_string_lossy().into_owned();
@@ -901,23 +1404,23 @@ fn collect_all_candidates(app: &App, min_age_secs: i64) -> Vec<CandidateFile> {
         }
     }
 
-    // 2. Bot outputs: <data_dir>/outputs/<bot>/...
-    let outputs_root = app.cfg.data_dir.join("outputs");
+    // 2. Bot outputs: <data_dir>/outputs/<bot>/... (strict safe allowlist only!)
+    let outputs_root = data_dir.join("outputs");
     if let Ok(bots) = std::fs::read_dir(&outputs_root) {
         for bot_entry in bots.flatten() {
             let bot = bot_entry.file_name().to_string_lossy().into_owned();
-            if bot.starts_with('.') || app.works(&bot) {
+            if bot.starts_with('.') || active_bots.iter().any(|a| a == &bot) {
                 continue;
             }
             let mut bot_files = Vec::new();
-            walk_eligible_files(&bot_entry.path(), "", "output", &bot, &mut bot_files);
+            walk_eligible_output_files(&bot_entry.path(), "", &bot, &mut bot_files);
             out.extend(bot_files.into_iter().filter(|c| c.mtime <= cutoff));
         }
     }
 
     // 3. Content Studio media: <data_dir>/media/{videos,thumbs,reels}/...
     for (dir, kind) in [("videos", "video"), ("thumbs", "thumb"), ("reels", "reels")] {
-        let root = app.cfg.data_dir.join("media").join(dir);
+        let root = data_dir.join("media").join(dir);
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
         };
@@ -953,11 +1456,29 @@ fn collect_all_candidates(app: &App, min_age_secs: i64) -> Vec<CandidateFile> {
     out
 }
 
+async fn collect_all_candidates(app: &AppState, min_age_secs: i64) -> Vec<CandidateFile> {
+    let active_bots: Vec<String> = app
+        .db
+        .bots()
+        .into_iter()
+        .filter(|b| app.works(&b.id))
+        .map(|b| b.id)
+        .collect();
+    let workspace = app.cfg.workspace.clone();
+    let data_dir = app.cfg.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        collect_all_candidates_blocking(workspace, data_dir, active_bots, min_age_secs)
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// Runs a single eviction pass according to owner policy (age and/or local size budget).
 /// Safety guarantees:
 /// - Does nothing if `eviction_enabled` is false or remote storage is disabled.
+/// - Enforces the safe output allowlist even for previously tracked records.
 /// - Skips any bot currently running (`app.works(bot)`) and files modified within `min_mtime_age_secs`.
-/// - Verifies local size + SHA-256 AND remote HEAD size match BEFORE removing any local copy.
+/// - Verifies local (size, mtime, ino, dev) + SHA-256 AND remote HEAD size + ETag/SHA-256 BEFORE unlinking.
 pub async fn run_eviction_pass(
     app: &AppState,
     dry_run: bool,
@@ -974,15 +1495,12 @@ pub async fn run_eviction_pass(
 
     let rows: Vec<TrackedObject> = {
         let db = app.db.conn();
-        let mut stmt = db
-            .prepare(
-                "SELECT local_key, category, bot_id, remote_key, provider, bucket,
-                        size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-                 FROM storage_objects
-                 WHERE local_present = 1 AND provider = ?1 AND bucket = ?2
-                 ORDER BY last_accessed_at ASC",
-            )
-            .map_err(|e| format!("DB error: {e}"))?;
+        let sql = format!(
+            "SELECT {SELECT_COLS} FROM storage_objects
+             WHERE local_present = 1 AND provider = ?1 AND bucket = ?2
+             ORDER BY last_accessed_at ASC"
+        );
+        let mut stmt = db.prepare(&sql).map_err(|e| format!("DB error: {e}"))?;
         let res: Vec<TrackedObject> = stmt
             .query_map(params![cfg.provider, cfg.bucket], row_to_object)
             .map_err(|e| format!("DB error: {e}"))?
@@ -1008,10 +1526,15 @@ pub async fn run_eviction_pass(
     let mut evicted_bytes = 0u64;
     let mut skipped_count = 0u64;
 
-    for obj in rows {
+    for mut obj in rows {
         let over_age = age_cutoff.is_some_and(|cut| obj.last_accessed_at <= cut);
         let over_budget = max_bytes.is_some_and(|limit| current_local_bytes > limit);
         if !over_age && !over_budget {
+            continue;
+        }
+        // Never evict non-allowlisted bot outputs (even if tracked by an earlier version).
+        if obj.category == "output" && !is_eligible_output_key(&obj.local_key, obj.size_bytes) {
+            skipped_count += 1;
             continue;
         }
         if !obj.bot_id.is_empty() && app.works(&obj.bot_id) {
@@ -1023,7 +1546,6 @@ pub async fn run_eviction_pass(
             continue;
         };
         let Ok(meta) = tokio::fs::symlink_metadata(&local_path).await else {
-            // Already missing locally
             if !dry_run {
                 set_local_present(&app.db.conn(), &obj.local_key, false);
             }
@@ -1052,13 +1574,14 @@ pub async fn run_eviction_pass(
         }
 
         // Strict verification before deleting local copy:
-        // 1. Local size + SHA-256 must match tracked record (if file changed, re-sync first!).
-        let Ok((local_sha, local_size)) = file_sha256_and_size(&local_path).await else {
+        // 1. Snapshot & hash local file in spawn_blocking.
+        let Ok(snap) = snapshot_and_hash(&local_path).await else {
             skipped_count += 1;
             continue;
         };
-        if local_size != obj.size_bytes || !local_sha.eq_ignore_ascii_case(&obj.sha256) {
-            if sync_single_file(
+        if snap.ident.size != obj.size_bytes || !snap.sha256.eq_ignore_ascii_case(&obj.sha256) {
+            // File changed locally since last sync: re-sync first and update obj!
+            match sync_single_file(
                 app,
                 &client,
                 &obj.local_key,
@@ -1067,27 +1590,53 @@ pub async fn run_eviction_pass(
                 &local_path,
             )
             .await
-            .is_err()
             {
-                skipped_count += 1;
-                continue;
+                Ok(updated) => obj = updated,
+                Err(_) => {
+                    skipped_count += 1;
+                    continue;
+                }
             }
         }
-        // 2. Remote HEAD must succeed and report exact matching byte length.
+
+        // 2. Remote HEAD must succeed and match size AND cryptographic ETag / SHA-256 metadata.
         let Ok(Some(remote_meta)) = client.head_object(&obj.remote_key).await else {
             skipped_count += 1;
             continue;
         };
-        if remote_meta.size != local_size {
+        if verify_remote_integrity(
+            &remote_meta,
+            snap.ident.size,
+            &snap.sha256,
+            &snap.expected_etag,
+            &obj.remote_etag,
+        )
+        .is_err()
+        {
             skipped_count += 1;
             continue;
         }
-        // 3. Safe to remove local copy.
+
+        // 3. Final race check right before unlink: bot still idle and file identity unchanged.
+        if !obj.bot_id.is_empty() && app.works(&obj.bot_id) {
+            skipped_count += 1;
+            continue;
+        }
+        let Ok(final_meta) = tokio::fs::symlink_metadata(&local_path).await else {
+            set_local_present(&app.db.conn(), &obj.local_key, false);
+            continue;
+        };
+        if !final_meta.is_file() || file_identity(&final_meta) != snap.ident {
+            skipped_count += 1;
+            continue;
+        }
+
+        // 4. Safe to remove local copy.
         if tokio::fs::remove_file(&local_path).await.is_ok() {
             set_local_present(&app.db.conn(), &obj.local_key, false);
             evicted_count += 1;
-            evicted_bytes += local_size;
-            current_local_bytes = current_local_bytes.saturating_sub(local_size);
+            evicted_bytes += snap.ident.size;
+            current_local_bytes = current_local_bytes.saturating_sub(snap.ident.size);
         } else {
             skipped_count += 1;
         }
@@ -1108,12 +1657,15 @@ pub async fn run_migration_sync(app: &AppState, min_age_secs: i64) -> Result<Job
         return Err("External storage is not enabled".into());
     }
     let client = build_client(&cfg).await?;
-    let candidates = collect_all_candidates(app, min_age_secs);
+    let candidates = collect_all_candidates(app, min_age_secs).await;
     let total_bytes: u64 = candidates.iter().map(|c| c.size).sum();
 
     job_cancel().store(false, Ordering::SeqCst);
     {
         let mut st = job_status().lock().unwrap();
+        if st.state == "running" {
+            return Err("A storage transfer job is already running".into());
+        }
         *st = JobStatus {
             state: "running".into(),
             kind: "migrate".into(),
@@ -1141,12 +1693,15 @@ pub async fn run_migration_sync(app: &AppState, min_age_secs: i64) -> Result<Job
             let mut st = job_status().lock().unwrap();
             st.current_file = cand.local_key.clone();
         }
-        // Check if already synced with same size + provider + bucket
+        // Only skip if already synced with same provider, bucket, size, mtime, local_present, AND verified remote_etag.
+        // Same-size local edits (new mtime) or locally recreated files (!local_present) always re-hash & re-sync!
         if let Some(existing) = get_object(&app.db.conn(), &cand.local_key)
             && existing.provider == cfg.provider
             && existing.bucket == cfg.bucket
             && existing.size_bytes == cand.size
+            && existing.local_mtime == cand.mtime
             && existing.local_present
+            && !existing.remote_etag.is_empty()
         {
             let mut st = job_status().lock().unwrap();
             st.skipped += 1;
@@ -1198,13 +1753,8 @@ pub async fn run_recall_all(app: &AppState) -> Result<JobStatus, String> {
     let client = build_client(&cfg).await?;
     let rows: Vec<TrackedObject> = {
         let db = app.db.conn();
-        let mut stmt = db
-            .prepare(
-                "SELECT local_key, category, bot_id, remote_key, provider, bucket,
-                        size_bytes, sha256, content_type, local_present, uploaded_at, last_accessed_at, evicted_at
-                 FROM storage_objects WHERE local_present = 0",
-            )
-            .map_err(|e| format!("DB error: {e}"))?;
+        let sql = format!("SELECT {SELECT_COLS} FROM storage_objects WHERE local_present = 0");
+        let mut stmt = db.prepare(&sql).map_err(|e| format!("DB error: {e}"))?;
         let res: Vec<TrackedObject> = stmt
             .query_map([], row_to_object)
             .map_err(|e| format!("DB error: {e}"))?
@@ -1216,6 +1766,9 @@ pub async fn run_recall_all(app: &AppState) -> Result<JobStatus, String> {
     job_cancel().store(false, Ordering::SeqCst);
     {
         let mut st = job_status().lock().unwrap();
+        if st.state == "running" {
+            return Err("A storage transfer job is already running".into());
+        }
         *st = JobStatus {
             state: "running".into(),
             kind: "recall".into(),
@@ -1243,7 +1796,7 @@ pub async fn run_recall_all(app: &AppState) -> Result<JobStatus, String> {
             let mut st = job_status().lock().unwrap();
             st.current_file = obj.local_key.clone();
         }
-        let Some(dest) = local_path_for_key(app, &obj.local_key) else {
+        let Some((root, dest)) = local_root_and_path_for_key(app, &obj.local_key) else {
             let mut st = job_status().lock().unwrap();
             st.failed += 1;
             st.last_error = Some(format!("Invalid path for {}", obj.local_key));
@@ -1252,6 +1805,7 @@ pub async fn run_recall_all(app: &AppState) -> Result<JobStatus, String> {
         match client
             .download_to_file(
                 &obj.remote_key,
+                &root,
                 &dest,
                 Some(obj.size_bytes),
                 Some(&obj.sha256),
@@ -1289,26 +1843,24 @@ pub async fn run_recall_all(app: &AppState) -> Result<JobStatus, String> {
 /// Spawns the periodic background sync & eviction loop.
 pub fn spawn_background(app: AppState) {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(600));
-        interval.tick().await; // skip immediate tick at boot
+        tokio::time::sleep(Duration::from_secs(90)).await;
         loop {
-            interval.tick().await;
             let cfg = load(&app.cfg.data_dir);
-            if !is_remote_enabled(&cfg) {
-                continue;
+            if is_remote_enabled(&cfg) {
+                let busy = job_status().lock().unwrap().state == "running";
+                if !busy {
+                    let _ = run_migration_sync(&app, 120).await;
+                    if cfg.eviction_enabled {
+                        let _ = run_eviction_pass(&app, false, 300).await;
+                    }
+                }
             }
-            let running = job_status().lock().unwrap().state == "running";
-            if !running {
-                let _ = run_migration_sync(&app, 60).await;
-            }
-            if cfg.eviction_enabled {
-                let _ = run_eviction_pass(&app, false, 300).await;
-            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
         }
     });
 }
 
-// ---------- HTTP Handlers (Owner-Only) ----------
+// ---------- Settings HTTP Handlers ----------
 
 fn view_json(app: &AppState) -> Value {
     let cfg = load(&app.cfg.data_dir);
@@ -1323,8 +1875,11 @@ fn view_json(app: &AppState) -> Value {
     };
     json!({
         "provider": cfg.provider,
+        "enabled": is_remote_enabled(&cfg),
         "keyId": cfg.key_id,
+        "keyIdHint": s3::mask_hint(&cfg.key_id),
         "secretConfigured": !cfg.secret_key.is_empty(),
+        "hasSecret": !cfg.secret_key.is_empty(),
         "secretHint": s3::mask_hint(&cfg.secret_key),
         "bucket": cfg.bucket,
         "region": cfg.region,
@@ -1379,7 +1934,10 @@ fn default_cache_gb() -> f64 {
     10.0
 }
 
-fn resolve_candidate(current: &StoredStorage, body: &StoragePayload) -> Result<StoredStorage, ApiError> {
+fn resolve_candidate(
+    current: &StoredStorage,
+    body: &StoragePayload,
+) -> Result<StoredStorage, ApiError> {
     let provider = body.provider.trim().to_ascii_lowercase();
     if !matches!(provider.as_str(), "local" | "backblaze" | "wasabi") {
         return Err(bad("Provider must be 'local', 'backblaze', or 'wasabi'"));
@@ -1407,23 +1965,37 @@ fn resolve_candidate(current: &StoredStorage, body: &StoragePayload) -> Result<S
     let (endpoint, region) =
         s3::resolve_endpoint_and_region(&p, &body.endpoint, &body.region).map_err(bad)?;
     let bucket = body.bucket.trim().to_string();
-    if !s3::valid_bucket(&bucket) {
-        return Err(bad(
-            "Invalid bucket name (3–63 lowercase letters, numbers, hyphens, or dots)",
-        ));
+    if !s3::valid_bucket_for_provider(&p, &bucket) {
+        return Err(bad(match p {
+            Provider::Backblaze => {
+                "Invalid Backblaze B2 bucket name (6–50 letters, numbers, or hyphens; cannot start with 'b2-')"
+            }
+            Provider::Wasabi => {
+                "Invalid bucket name (3–63 lowercase letters, numbers, hyphens, or dots)"
+            }
+        }));
     }
     let prefix = s3::sanitize_prefix(&body.prefix).map_err(bad)?;
     let key_id = body.key_id.trim().to_string();
     if key_id.is_empty() {
         return Err(bad("Access Key ID is required"));
     }
-    // Keep existing secret if omitted and same provider/key_id or updating settings
+
+    // Security: ONLY reuse the saved sealed secret when provider, endpoint, region, and key_id
+    // are unchanged. Never send a saved secret to a different endpoint or provider!
+    let same_target = !current.secret_key.is_empty()
+        && current.provider == provider
+        && current.endpoint == endpoint
+        && current.region == region
+        && current.key_id == key_id;
     let secret_key = if !body.secret_key.trim().is_empty() {
         body.secret_key.trim().to_string()
-    } else if !current.secret_key.is_empty() {
+    } else if same_target {
         current.secret_key.clone()
     } else {
-        return Err(bad("Secret Access Key is required"));
+        return Err(bad(
+            "Secret Access Key is required when configuring or changing provider, endpoint, region, or key ID",
+        ));
     };
 
     Ok(StoredStorage {
@@ -1458,10 +2030,7 @@ pub async fn test_connection(
     let current = load(&app.cfg.data_dir);
     let candidate = resolve_candidate(&current, &body)?;
     let client = build_client(&candidate).await.map_err(bad)?;
-    let probe = client
-        .probe()
-        .await
-        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e))?;
+    let probe = client.probe().await.map_err(bad)?;
     Ok(Json(json!({
         "ok": true,
         "provider": candidate.provider,
@@ -1472,8 +2041,15 @@ pub async fn test_connection(
         "steps": {
             "put": probe.put_ok,
             "get": probe.get_ok,
-            "delete": probe.delete_ok
-        }
+            "delete": probe.delete_ok,
+        },
+        "putOk": probe.put_ok,
+        "getOk": probe.get_ok,
+        "deleteOk": probe.delete_ok,
+        "message": format!(
+            "Verified write, read, and delete on {} ({} ms).",
+            probe.bucket, probe.latency_ms
+        )
     })))
 }
 
@@ -1483,33 +2059,29 @@ pub async fn put_settings(
     Json(body): Json<StoragePayload>,
 ) -> Res {
     owner_request(&headers)?;
-    let _guard = IO_LOCK.lock().await;
     let current = load(&app.cfg.data_dir);
     let candidate = resolve_candidate(&current, &body)?;
 
-    // Prevent silently switching or disconnecting storage while offloaded files exist ONLY remotely.
-    let usage = usage_stats(&app.db.conn());
-    let changing_target = current.provider != candidate.provider
-        || current.bucket != candidate.bucket
-        || current.prefix != candidate.prefix;
-    if usage.remote_only_count > 0 && changing_target && !body.force_disconnect {
-        let mb = (usage.remote_only_bytes as f64) / (1024.0 * 1024.0);
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            format!(
-                "Cannot switch or disconnect storage while {} offloaded file(s) ({:.1} MB) exist only in remote storage. Restore them to the server first.",
-                usage.remote_only_count, mb
-            ),
-        ));
+    let switching_away = current.provider != candidate.provider
+        || (candidate.provider != "local"
+            && (current.bucket != candidate.bucket || current.endpoint != candidate.endpoint));
+    if switching_away && !body.force_disconnect {
+        let usage = usage_stats(&app.db.conn());
+        if usage.remote_only_count > 0 {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!(
+                    "Cannot switch or disconnect storage while {} offloaded file(s) ({:.1} MB) exist only in remote storage. Restore them to the server first.",
+                    usage.remote_only_count,
+                    usage.remote_only_bytes as f64 / (1024.0 * 1024.0)
+                ),
+            ));
+        }
     }
 
-    // Validate with a live write/read/delete probe before enabling any remote provider.
     if candidate.provider != "local" {
         let client = build_client(&candidate).await.map_err(bad)?;
-        client
-            .probe()
-            .await
-            .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("Connection test failed: {e}")))?;
+        client.probe().await.map_err(bad)?;
     }
 
     save_stored(&app.cfg.data_dir, &candidate).map_err(bad)?;
@@ -1520,7 +2092,7 @@ pub async fn trigger_migrate(State(app): State<AppState>, headers: HeaderMap) ->
     owner_request(&headers)?;
     let cfg = load(&app.cfg.data_dir);
     if !is_remote_enabled(&cfg) {
-        return Err(bad("Enable Backblaze B2 or Wasabi before migrating files"));
+        return Err(bad("External storage is not configured"));
     }
     if job_status().lock().unwrap().state == "running" {
         return Err(ApiError(
@@ -1532,7 +2104,6 @@ pub async fn trigger_migrate(State(app): State<AppState>, headers: HeaderMap) ->
     tokio::spawn(async move {
         let _ = run_migration_sync(&app_bg, 0).await;
     });
-    // Give the task a brief moment to initialize status
     tokio::time::sleep(Duration::from_millis(25)).await;
     Ok(Json(view_json(&app)))
 }
@@ -1582,7 +2153,6 @@ pub async fn cancel_job(State(app): State<AppState>, headers: HeaderMap) -> Res 
     Ok(Json(view_json(&app)))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1603,11 +2173,22 @@ mod tests {
     const TEST_REGION: &str = "us-west-004";
 
     #[derive(Default)]
+    struct MockObj {
+        bytes: Vec<u8>,
+        content_type: String,
+        etag: String,
+        meta_sha256: Option<String>,
+        version_id: String,
+    }
+
+    #[derive(Default)]
     struct MockS3State {
-        objects: HashMap<String, (Vec<u8>, String)>, // bucket/key -> (bytes, content_type)
-        multiparts: HashMap<String, (String, String, HashMap<u32, Vec<u8>>)>, // upload_id -> (bucket/key, ct, parts)
+        objects: HashMap<String, MockObj>,
+        multiparts: HashMap<String, (String, String, Option<String>, HashMap<u32, Vec<u8>>)>,
         fail_next_put: bool,
+        corrupt_head_etag: bool,
         sigv4_checked: usize,
+        deleted_versions: Vec<String>,
     }
 
     fn verify_sigv4(
@@ -1745,7 +2326,11 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("application/octet-stream")
                 .to_string();
-            st.multiparts.insert(uid.clone(), (path_key, ct, HashMap::new()));
+            let meta_sha = headers
+                .get("x-amz-meta-zev-sha256")
+                .and_then(|v| v.to_str().ok())
+                .map(String::from);
+            st.multiparts.insert(uid.clone(), (path_key, ct, meta_sha, HashMap::new()));
             return (
                 StatusCode::OK,
                 format!("<InitiateMultipartUploadResult><UploadId>{uid}</UploadId></InitiateMultipartUploadResult>"),
@@ -1771,8 +2356,8 @@ mod tests {
                 }
             }
             if let Some(entry) = st.multiparts.get_mut(&uid) {
-                let etag = crate::s3::sha256_hex(&body)[..32].to_string();
-                entry.2.insert(pn, body.to_vec());
+                let etag = crate::s3::md5_hex(&body);
+                entry.3.insert(pn, body.to_vec());
                 return (StatusCode::OK, [("etag", format!("\"{etag}\""))]).into_response();
             }
             return StatusCode::NOT_FOUND.into_response();
@@ -1785,18 +2370,29 @@ mod tests {
                 .find_map(|kv| kv.strip_prefix("uploadId="))
                 .unwrap_or("")
                 .to_string();
-            if let Some((k, ct, parts)) = st.multiparts.remove(&uid) {
+            if let Some((k, ct, meta_sha, parts)) = st.multiparts.remove(&uid) {
                 let mut nums: Vec<u32> = parts.keys().copied().collect();
                 nums.sort();
                 let mut assembled = Vec::new();
-                for n in nums {
-                    assembled.extend_from_slice(&parts[&n]);
+                let mut part_md5s = Vec::new();
+                for n in &nums {
+                    let p = &parts[n];
+                    assembled.extend_from_slice(p);
+                    part_md5s.extend_from_slice(&crate::s3::md5_digest(p));
                 }
-                let etag = format!("{}-{}", &crate::s3::sha256_hex(&assembled)[..16], parts.len());
-                st.objects.insert(k, (assembled, ct));
+                let raw_etag = format!("{}-{}", crate::s3::md5_hex(&part_md5s), nums.len());
+                let vid = format!("v-{}", crate::short_id());
+                st.objects.insert(k, MockObj {
+                    bytes: assembled,
+                    content_type: ct,
+                    etag: raw_etag.clone(),
+                    meta_sha256: meta_sha,
+                    version_id: vid.clone(),
+                });
                 return (
                     StatusCode::OK,
-                    format!("<CompleteMultipartUploadResult><ETag>\"{etag}\"</ETag></CompleteMultipartUploadResult>"),
+                    [("x-amz-version-id", vid.as_str())],
+                    format!("<CompleteMultipartUploadResult><ETag>\"{raw_etag}\"</ETag></CompleteMultipartUploadResult>"),
                 )
                     .into_response();
             }
@@ -1825,26 +2421,52 @@ mod tests {
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("application/octet-stream")
                     .to_string();
-                let etag = crate::s3::sha256_hex(&body)[..32].to_string();
-                st.objects.insert(path_key, (body.to_vec(), ct));
-                (StatusCode::OK, [("etag", format!("\"{etag}\""))]).into_response()
+                let raw_etag = crate::s3::md5_hex(&body);
+                let meta_sha = headers
+                    .get("x-amz-meta-zev-sha256")
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                let vid = format!("v-{}", crate::short_id());
+                st.objects.insert(path_key, MockObj {
+                    bytes: body.to_vec(),
+                    content_type: ct,
+                    etag: raw_etag.clone(),
+                    meta_sha256: meta_sha,
+                    version_id: vid.clone(),
+                });
+                (StatusCode::OK, [("etag", format!("\"{raw_etag}\"")), ("x-amz-version-id", vid)]).into_response()
             }
             Method::HEAD => {
-                if let Some((data, ct)) = st.objects.get(&path_key) {
-                    (
+                if let Some(obj) = st.objects.get(&path_key) {
+                    let etag = if st.corrupt_head_etag {
+                        "deadbeefdeadbeefdeadbeefdeadbeef".to_string()
+                    } else {
+                        obj.etag.clone()
+                    };
+                    let mut resp = (
                         StatusCode::OK,
                         [
-                            (header::CONTENT_LENGTH, data.len().to_string()),
-                            (header::CONTENT_TYPE, ct.clone()),
+                            (header::CONTENT_LENGTH.as_str(), obj.bytes.len().to_string()),
+                            (header::CONTENT_TYPE.as_str(), obj.content_type.clone()),
+                            ("etag", format!("\"{etag}\"")),
+                            ("x-amz-version-id", obj.version_id.clone()),
                         ],
                     )
-                        .into_response()
+                        .into_response();
+                    if !st.corrupt_head_etag
+                        && let Some(ref ms) = obj.meta_sha256
+                        && let Ok(val) = axum::http::HeaderValue::from_str(ms)
+                    {
+                        resp.headers_mut().insert("x-amz-meta-zev-sha256", val);
+                    }
+                    resp
                 } else {
                     StatusCode::NOT_FOUND.into_response()
                 }
             }
             Method::GET => {
-                if let Some((data, ct)) = st.objects.get(&path_key) {
+                if let Some(obj) = st.objects.get(&path_key) {
+                    let (data, ct) = (&obj.bytes, &obj.content_type);
                     if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
                         && let Some(spec) = range_hdr.strip_prefix("bytes=")
                         && let Some((a, b)) = spec.split_once('-')
@@ -1877,6 +2499,9 @@ mod tests {
                 }
             }
             Method::DELETE => {
+                if let Some(vid) = query.split('&').find_map(|kv| kv.strip_prefix("versionId=")) {
+                    st.deleted_versions.push(vid.to_string());
+                }
                 st.objects.remove(&path_key);
                 StatusCode::NO_CONTENT.into_response()
             }
@@ -1895,6 +2520,11 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("http://127.0.0.1:{}", addr.port()), state)
+    }
+
+    fn test_job_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 
     fn fixture() -> (AppState, String) {
@@ -1923,6 +2553,7 @@ mod tests {
 
     #[tokio::test]
     async fn full_s3_sigv4_connect_multipart_range_migrate_evict_restore_and_safety() {
+        let _guard = test_job_lock().lock().await;
         let (endpoint, mock) = start_mock_s3().await;
         let (app, bot) = fixture();
 
@@ -2008,7 +2639,8 @@ mod tests {
         let out_dir = app.cfg.data_dir.join("outputs").join(&bot);
         std::fs::create_dir_all(out_dir.join("node_modules/pkg")).unwrap();
         std::fs::create_dir_all(out_dir.join("repo/.git")).unwrap();
-        std::fs::write(out_dir.join("report.pdf"), b"PDF-CONTENT-12345").unwrap();
+        let pdf_bytes = vec![b'P'; 300 * 1024];
+        std::fs::write(out_dir.join("report.pdf"), &pdf_bytes).unwrap();
         std::fs::write(out_dir.join("node_modules/pkg/index.js"), b"skip me").unwrap();
         std::fs::write(out_dir.join("repo/main.rs"), b"skip git repo").unwrap();
         std::fs::write(out_dir.join("scratch.tmp"), b"skip tmp").unwrap();
@@ -2119,5 +2751,165 @@ mod tests {
 
         // Verify SigV4 was actually checked on every request
         assert!(mock.lock().unwrap().sigv4_checked >= 10);
+    }
+
+    #[test]
+    fn output_allowlist_blocks_tools_models_repos_projects_and_frame_sequences() {
+        // Eligible finished deliverables >= 256 KiB:
+        assert!(is_eligible_output_rel("reels/final.mp4", 512 * 1024));
+        assert!(is_eligible_output_rel("work/watch-film/out/final.mp4", 350 * 1024 * 1024));
+        assert!(is_eligible_output_rel("work/watch-film/out/audio/mix.wav", 90 * 1024 * 1024));
+        assert!(is_eligible_output_rel("screenshots/hero.png", 400 * 1024));
+        assert!(is_eligible_output_rel("downloads/report.pdf", 300 * 1024));
+
+        // Too small (< 256 KiB):
+        assert!(!is_eligible_output_rel("reels/tiny.mp4", 100 * 1024));
+        assert!(!is_eligible_output_rel("screenshots/icon.png", 12 * 1024));
+
+        // Blocked extensions (models, native libs, git bundles, scripts, blend files, text):
+        assert!(!is_eligible_output_rel("work/thumb/birefnet.onnx", 900 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("work/kit/lib.so", 200 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("repos/Bizlif.bundle", 250 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("work/scene.blend", 50 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("work/script.py", 500 * 1024));
+
+        // Blocked directories (tools, models, browsers, pylib, repos, dbroot, frames, hidden):
+        assert!(!is_eligible_output_rel("tools/pw/chromium/video.mp4", 10 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("work/tools/blender/demo.mp4", 10 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("work/models/demo.zip", 10 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("work/frames/0001.png", 500 * 1024));
+        assert!(!is_eligible_output_rel("work/.hidden/final.mp4", 10 * 1024 * 1024));
+        assert!(!is_eligible_output_rel("dbroot/dump.zip", 10 * 1024 * 1024));
+
+        // Frame sequences in work/:
+        assert!(!is_eligible_output_rel("work/render/frame_0001.png", 500 * 1024));
+        assert!(!is_eligible_output_rel("work/render/00042.jpg", 500 * 1024));
+        assert!(!is_eligible_output_rel("work/render/shot-0120.webp", 500 * 1024));
+        // Non-sequence hero image in work/ is still allowed:
+        assert!(is_eligible_output_rel("work/render/thumbnail_v2.png", 500 * 1024));
+    }
+
+    #[test]
+    fn secret_not_reused_when_endpoint_or_provider_changes() {
+        let current = StoredStorage {
+            provider: "backblaze".into(),
+            key_id: "key1".into(),
+            secret_key: "super-secret".into(),
+            bucket: "my-zev-bucket".into(),
+            region: "us-west-004".into(),
+            endpoint: "https://s3.us-west-004.backblazeb2.com".into(),
+            ..Default::default()
+        };
+        // Same target, omitted secret -> allowed
+        let same = StoragePayload {
+            provider: "backblaze".into(),
+            key_id: "key1".into(),
+            secret_key: String::new(),
+            bucket: "my-zev-bucket".into(),
+            region: "us-west-004".into(),
+            endpoint: "https://s3.us-west-004.backblazeb2.com".into(),
+            prefix: String::new(),
+            eviction_enabled: true,
+            evict_after_days: 7,
+            local_cache_max_gb: 5.0,
+            force_disconnect: false,
+        };
+        assert_eq!(resolve_candidate(&current, &same).unwrap().secret_key, "super-secret");
+
+        // Changed endpoint, omitted secret -> MUST FAIL
+        let changed_ep = StoragePayload {
+            endpoint: "https://attacker.example.com".into(),
+            ..same
+        };
+        assert!(resolve_candidate(&current, &changed_ep).is_err());
+    }
+
+    #[tokio::test]
+    async fn hardening_etag_mismatch_blocks_eviction_symlink_restore_blocked_and_same_size_edit_resyncs() {
+        let _guard = test_job_lock().lock().await;
+        let (endpoint, mock) = start_mock_s3().await;
+        let (app, bot) = fixture();
+
+        let payload = StoragePayload {
+            provider: "backblaze".into(),
+            key_id: TEST_KEY.into(),
+            secret_key: TEST_SECRET.into(),
+            bucket: TEST_BUCKET.into(),
+            region: TEST_REGION.into(),
+            endpoint: endpoint.clone(),
+            prefix: "hardened".into(),
+            eviction_enabled: true,
+            evict_after_days: 0,
+            local_cache_max_gb: 0.0001,
+            force_disconnect: false,
+        };
+        let _ = put_settings(State(app.clone()), HeaderMap::new(), Json(payload))
+            .await
+            .expect("configure");
+
+        // Probe on Backblaze used versionId delete
+        assert!(!mock.lock().unwrap().deleted_versions.is_empty());
+
+        let out_dir = app.cfg.data_dir.join("outputs").join(&bot);
+        std::fs::create_dir_all(out_dir.join("work/project")).unwrap();
+        std::fs::write(out_dir.join("work/project/package.json"), b"{}").unwrap();
+        std::fs::write(out_dir.join("work/project/demo.mp4"), vec![1u8; 400 * 1024]).unwrap();
+        std::fs::create_dir_all(out_dir.join("reels")).unwrap();
+        let deliverable = out_dir.join("reels/deliverable.mp4");
+        std::fs::write(&deliverable, vec![b'A'; 300 * 1024]).unwrap();
+
+        let mig = run_migration_sync(&app, 0).await.unwrap();
+        // Only deliverable.mp4 synced; work/project/demo.mp4 skipped because package.json marks a project tree!
+        assert_eq!(mig.processed, 1);
+        assert!(get_object(&app.db.conn(), &output_key(&bot, "reels/deliverable.mp4")).is_some());
+        assert!(get_object(&app.db.conn(), &output_key(&bot, "work/project/demo.mp4")).is_none());
+
+        // Same-size edit with newer mtime must NOT be skipped by migration!
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::fs::write(&deliverable, vec![b'B'; 300 * 1024]).unwrap();
+        let mig2 = run_migration_sync(&app, 0).await.unwrap();
+        assert_eq!(mig2.processed, 1);
+        let updated_obj = get_object(&app.db.conn(), &output_key(&bot, "reels/deliverable.mp4")).unwrap();
+        assert_eq!(updated_obj.sha256, s3::sha256_hex(&vec![b'B'; 300 * 1024]));
+
+        // Corrupt remote ETag/metadata -> eviction MUST refuse to delete local file!
+        mock.lock().unwrap().corrupt_head_etag = true;
+        let ev_bad = run_eviction_pass(&app, false, 0).await.unwrap();
+        assert_eq!(ev_bad["evictedCount"], 0);
+        assert!(deliverable.exists());
+
+        // Restore valid remote ETag -> eviction succeeds
+        mock.lock().unwrap().corrupt_head_etag = false;
+        let ev_ok = run_eviction_pass(&app, false, 0).await.unwrap();
+        assert_eq!(ev_ok["evictedCount"], 1);
+        assert!(!deliverable.exists());
+
+        // Symlink placed at evicted path -> ensure_local MUST refuse!
+        #[cfg(unix)]
+        {
+            let target = app.cfg.data_dir.join("outside.txt");
+            std::fs::write(&target, b"secret").unwrap();
+            std::os::unix::fs::symlink(&target, &deliverable).unwrap();
+            assert!(ensure_local(&app, &output_key(&bot, "reels/deliverable.mp4")).await.is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"secret");
+            std::fs::remove_file(&deliverable).unwrap();
+        }
+
+        // Clean restore succeeds with 0o600 permissions
+        let restored = ensure_output_local(&app, &bot, "reels/deliverable.mp4")
+            .await
+            .unwrap()
+            .expect("restored");
+        assert_eq!(std::fs::read(&restored).unwrap(), vec![b'B'; 300 * 1024]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Bot deletion cleans up tracked + remote objects
+        delete_bot_objects(&app, &bot).await;
+        assert!(get_object(&app.db.conn(), &output_key(&bot, "reels/deliverable.mp4")).is_none());
     }
 }

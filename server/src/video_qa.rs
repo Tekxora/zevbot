@@ -1496,6 +1496,7 @@ pub async fn run(
         (None, Some(s)) => (s, true),
         _ => return Err("Give either source (relative /outputs path) or path (relative workspace path)".into()),
     };
+    let _ = crate::storage::ensure_named_local(app, &bot.id, rel, scratch).await;
     let host_path = crate::broker_files::resolve_named(app, &bot.id, rel, scratch)?;
     if !host_path.is_file() {
         return Err("Video file not found".into());

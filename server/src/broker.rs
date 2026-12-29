@@ -725,6 +725,18 @@ fn base_tools() -> Vec<Value> {
             &[],
         ),
         function(
+            "storage_list_offloaded",
+            "List your files tracked in external object storage (Backblaze B2 / Wasabi), including remote-only offloaded files under /outputs and sent Library files. Use this if a previous video, audio, or deliverable is no longer on local disk, then call storage_recall to restore it.",
+            json!({"remoteOnly":{"type":"boolean","description":"When true (default), return only files currently offloaded (remote-only). Set false to include locally cached synced files too."}}),
+            &[],
+        ),
+        function(
+            "storage_recall",
+            "Restore an offloaded file from external object storage back to local disk so shell tools, ffmpeg, or uploads can use it. Pass source (a relative /outputs path such as reels/final.mp4) or path (a .zev-files/<bot>/sent/... workspace path).",
+            json!({"source":{"type":"string","description":"Relative /outputs path to restore (e.g. reels/final.mp4 or work/watch-film/out/final.mp4)."},"path":{"type":"string","description":"Relative workspace path (.zev-files/<bot>/sent/...) to restore."}}),
+            &[],
+        ),
+        function(
             "view_image",
             "Look at PNG, JPEG, GIF or WebP image(s): a relative workspace path, or source as a relative /outputs scratch path. To inspect multiple QA frames or screenshots together in a single turn (up to 8), pass paths (workspace paths) or sources (/outputs paths) instead of calling view_image one frame at a time. To check a screenshot against a design, give the design as reference ({path} or {source}): shown first.",
             json!({"path":{"type":"string"},"source":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"maxItems":8},"sources":{"type":"array","items":{"type":"string"},"maxItems":8},"reference":{"type":"object","properties":{"path":{"type":"string"},"source":{"type":"string"}},"additionalProperties":false}}),
@@ -1234,7 +1246,7 @@ fn outside_job(id: &str) -> Option<crate::hostjobs::State> {
 fn parallel(name: &str, args: &Value) -> bool {
     matches!(
         name,
-        "knowledge" | "chat_history" | "view_image" | "video_inspect" | "voice_timings" | "content_overview" | "content_list_styles"
+        "knowledge" | "chat_history" | "view_image" | "video_inspect" | "voice_timings" | "content_overview" | "content_list_styles" | "storage_list_offloaded"
     ) || (name == "job" && args["operation"] == "status" && args["wait"].as_u64().unwrap_or(0) == 0)
         || (name == "code_map" && args["operation"] == "read")
         || crate::momentum::reads(name, args)
@@ -2880,6 +2892,7 @@ pub async fn live_page(app: &AppState, bot: &str) -> Result<String, String> {
 /// a download (the same attachment format the owner's own uploads use).
 async fn share_file(app: &AppState, bot: &str, v: &Value) -> Result<Value, String> {
     let (name, scratch) = named_file(v)?;
+    let _ = crate::storage::ensure_named_local(app, bot, name, scratch).await;
     let host_path = crate::broker_files::resolve_named(app, bot, name, scratch)?;
     let allow_raw = v["allowRaw"] == true;
     crate::video_qa::check_video_share_gate(app, bot, &host_path, allow_raw)?;
@@ -3620,6 +3633,7 @@ async fn stage_browser_upload(
     file_name: &std::ffi::OsStr,
     scratch: bool,
 ) -> Result<(Staging, std::path::PathBuf, u64), String> {
+    let _ = crate::storage::ensure_named_local(app, bot_id, name, scratch).await;
     let (source, size) = broker_files::open_named(app, bot_id, name, scratch)?;
     if size > MAX_BROWSER_UPLOAD {
         return Err("File exceeds the 4 GiB browser upload limit".into());
@@ -4568,6 +4582,47 @@ async fn tool(
         n if crate::ads::handles_phase4(n) => crate::ads::run_phase4(app, bot, n, &v).await,
         n if crate::websites::handles(n) => crate::websites::run(app, bot, n, &v).await,
         "file" => crate::broker_files::apply(app, bot, &v).await,
+        "storage_list_offloaded" => {
+            let remote_only = v["remoteOnly"].as_bool().unwrap_or(true);
+            let objs = crate::storage::list_bot_objects(&app.db.conn(), &bot.id, remote_only);
+            let out_prefix = format!("outputs/{}/", bot.id);
+            let lib_prefix = format!("library/{}/", bot.id);
+            let items: Vec<Value> = objs
+                .into_iter()
+                .map(|o| {
+                    let display = if let Some(rel) = o.local_key.strip_prefix(&out_prefix) {
+                        format!("/outputs/{rel}")
+                    } else if let Some(rel) = o.local_key.strip_prefix(&lib_prefix) {
+                        format!(".zev-files/{}/{rel}", bot.id)
+                    } else {
+                        o.local_key.clone()
+                    };
+                    json!({
+                        "path": display,
+                        "category": o.category,
+                        "sizeBytes": o.size_bytes,
+                        "localPresent": o.local_present,
+                        "status": if o.local_present { "local+remote" } else { "remote-only" },
+                        "uploadedAt": o.uploaded_at,
+                        "evictedAt": o.evicted_at,
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": items.len(), "files": items }))
+        }
+        "storage_recall" => {
+            let (name, scratch) = named_file(&v)?;
+            let restored = crate::storage::ensure_named_local(app, &bot.id, name, scratch)
+                .await?
+                .ok_or_else(|| format!("No offloaded file found for {name}"))?;
+            let size = tokio::fs::metadata(&restored).await.map(|m| m.len()).unwrap_or(0);
+            let display = if scratch {
+                format!("/outputs/{}", name.trim_start_matches('/'))
+            } else {
+                name.to_string()
+            };
+            Ok(json!({ "restored": true, "path": display, "sizeBytes": size }))
+        }
         "code_map" => {
             let repository = field(&v, "repository")?;
             if !crate::repo::valid_repository(repository) {
@@ -4655,6 +4710,7 @@ async fn tool(
                     let (name, scratch) = named_file(file)?;
                     let mt = vision::media_type(name)
                         .ok_or("Choose a PNG, JPEG, GIF or WebP image")?;
+                    let _ = crate::storage::ensure_named_local(app, &bot.id, name, scratch).await;
                     let b = broker_files::read_named(app, &bot.id, name, scratch)?;
                     (mt, b)
                 };
@@ -5234,6 +5290,7 @@ async fn tool(
             Some("stop") => {
                 let res = app.recordings.stop(app, &bot.id).await?;
                 if let Some(sheet) = res["preview_sheet"].as_str().and_then(|s| s.strip_prefix("/outputs/")) {
+                    let _ = crate::storage::ensure_output_local(app, &bot.id, sheet).await;
                     if let Ok(bytes) = crate::broker_files::read_named(app, &bot.id, sheet, true) {
                         if let Ok(part) = crate::vision::part("image/jpeg", &bytes) {
                             images.push(part);

@@ -638,6 +638,7 @@ async fn stage(app: &AppState, bots: &[String], media: &[String], instagram: boo
             continue;
         }
         let base = origin().ok_or("the owner's HTTPS address is not set, so Meta can't fetch the files")?;
+        let _ = crate::storage::ensure_any_bot_output_local(app, bots, m).await;
         let (mut file, name) = open_local(app, bots, m).ok_or_else(|| format!("could not find the file {m}"))?;
         let (_, video) = kind_of(&name);
         let ext = name.rsplit('.').next().filter(|e| e.len() <= 5 && *e != name).unwrap_or("bin").to_ascii_lowercase();

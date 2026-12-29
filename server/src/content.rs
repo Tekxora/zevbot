@@ -70,7 +70,9 @@ pub async fn run(app: &AppState, bot: &Bot, v: &Value) -> Result<Value, String> 
             if alt.chars().count() > 125 {
                 return Err("Keep alt text to 125 characters".into());
             }
-            let bytes = crate::broker_files::read_named(app, &bot.id, name, scratch)?;
+            let _ = crate::storage::ensure_named_local(app, &bot.id, name, scratch).await;
+            let _ = crate::storage::ensure_named_local(app, &bot.id, name, scratch).await;
+    let bytes = crate::broker_files::read_named(app, &bot.id, name, scratch)?;
             let file = name.rsplit('/').next().unwrap_or(name);
             let seo = file.trim_end_matches(".webp");
             site.upload(file, &bytes, seo, alt).await
