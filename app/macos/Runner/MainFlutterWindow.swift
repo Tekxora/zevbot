@@ -10,8 +10,13 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     private let avatarXKey = "zev_floating_avatar_x"
     private let avatarYKey = "zev_floating_avatar_y"
 
+    // A borderless window takes no typing by default; the floating popup has a message field.
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
     override func awakeFromNib() {
         let flutterViewController = FlutterViewController()
+        flutterViewController.backgroundColor = .clear
         self.contentViewController = flutterViewController
         self.setFrame(savedMainFrame, display: true)
         self.title = "ZevBot"

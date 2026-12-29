@@ -106,7 +106,8 @@ class Root extends StatefulWidget {
 }
 
 class _RootState extends State<Root> {
-  final storage = const FlutterSecureStorage();
+  // The data protection keychain needs an Apple team id, which a self-built Mac app does not have.
+  final storage = const FlutterSecureStorage(mOptions: MacOsOptions(usesDataProtectionKeychain: false));
   ZevApi? api;
   SharedPreferences? prefs;
   _Phase phase = _Phase.loading;

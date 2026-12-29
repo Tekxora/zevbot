@@ -1,0 +1,77 @@
+name: macos-app
+
+# Builds the Mac app for Apple Silicon and Intel in one .dmg.
+on:
+  push:
+    branches: [main, mac-build]
+    paths:
+      - "app/**"
+      - "desktop-agent/**"
+      - ".github/workflows/macos-app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
+
+      - name: Computer control program
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          for t in x86_64-apple-darwin aarch64-apple-darwin; do
+            MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release --locked -p zev-desktop-agent --target "$t"
+          done
+          lipo -create -output zev-desktop-agent target/{x86_64,aarch64}-apple-darwin/release/zev-desktop-agent
+
+      - name: App
+        working-directory: app
+        env:
+          ZEV_URL: ${{ vars.ZEV_URL }}
+        run: |
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release --build-number="$GITHUB_RUN_NUMBER" --dart-define=ZEV_URL="$ZEV_URL"
+
+      # Signed without an Apple certificate: Apple Silicon starts only signed programs.
+      - name: Pack
+        run: |
+          set -euo pipefail
+          app=app/build/macos/Build/Products/Release/ZevBot.app
+          cp zev-desktop-agent "$app/Contents/MacOS/"
+          codesign --force --sign - "$app/Contents/MacOS/zev-desktop-agent"
+          codesign --force --sign - --entitlements app/macos/Runner/Release.entitlements "$app"
+          codesign --verify --deep --strict "$app"
+          lipo -archs "$app/Contents/MacOS/ZevBot"
+          mkdir dmg && cp -R "$app" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname ZevBot -srcfolder dmg -format UDZO ZevBot.dmg
+
+      - name: It starts
+        run: |
+          open dmg/ZevBot.app
+          sleep 15
+          pgrep -x ZevBot
+          curl -fsS http://127.0.0.1:47821/status
+          screencapture -x screen.png || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZevBot-mac
+          path: |
+            ZevBot.dmg
+            screen.png
+          retention-days: 30
+          if-no-files-found: error

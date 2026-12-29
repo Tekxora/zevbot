@@ -39,7 +39,9 @@ cd app
 flutter config --enable-macos-desktop
 flutter pub get
 flutter build macos --release
-cp ../target/release/zev-desktop-agent build/macos/Build/Products/Release/zev.app/Contents/MacOS/zev-desktop-agent
+cp ../target/release/zev-desktop-agent build/macos/Build/Products/Release/ZevBot.app/Contents/MacOS/zev-desktop-agent
+codesign --force --sign - build/macos/Build/Products/Release/ZevBot.app/Contents/MacOS/zev-desktop-agent
+codesign --force --sign - --entitlements macos/Runner/Release.entitlements build/macos/Build/Products/Release/ZevBot.app
 ```
 
 ### Windows (x64)
@@ -51,6 +53,10 @@ flutter pub get
 flutter build windows --release
 Copy-Item ..\target\release\zev-desktop-agent.exe build\windows\x64\runner\Release\zev-desktop-agent.exe
 ```
+
+Building needs full Xcode. Without it, use the `macos-app` workflow on GitHub: it makes a `.dmg` for Apple Silicon and Intel together.
+
+The app has no Apple certificate, so macOS stops it the first time. Open it once, then allow it under **System Settings → Privacy & Security → Open Anyway**.
 
 ## One-Time OS Permission Setup
 
