@@ -118,6 +118,13 @@ async fn ws_loop(
                 req.headers_mut().insert("Cookie", val);
             }
         }
+        if let Ok(auth_hdr) = std::env::var("ZEV_AUTH_HEADER") {
+            if !auth_hdr.trim().is_empty() {
+                if let Ok(val) = tungstenite::http::HeaderValue::from_str(auth_hdr.trim()) {
+                    req.headers_mut().insert("Authorization", val);
+                }
+            }
+        }
 
         match tokio_tungstenite::connect_async(req).await {
             Ok((ws, _)) => {
@@ -186,7 +193,7 @@ async fn ws_loop(
 
 #[tokio::main]
 async fn main() {
-    let policy_path = ComputerControlPolicy::default_path();
+    let policy_path = std::env::var("ZEV_DESKTOP_POLICY_PATH").map(PathBuf::from).unwrap_or_else(|_| ComputerControlPolicy::default_path());
     let policy = ComputerControlPolicy::load(&policy_path);
     let node_id = std::env::var("ZEV_DESKTOP_NODE_ID")
         .unwrap_or_else(|_| format!("{}-{}", hostname(), std::env::consts::ARCH));

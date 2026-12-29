@@ -1182,11 +1182,44 @@
       e.stopPropagation();
       if (menuOpen) closeMenu(); else openMenu();
     };
-    ddBtn.onkeydown = (e) => {
-      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
-        if (!menuOpen) { e.preventDefault(); openMenu(); }
-      } else if (e.key === "Escape" && menuOpen) {
-        e.preventDefault(); closeMenu();
+    function focusOption(nextIdx) {
+      const rows = Array.from(ddMenu.querySelectorAll(".d-voice-opt-row"));
+      if (!rows.length) return;
+      activeIdx = ((nextIdx % rows.length) + rows.length) % rows.length;
+      rows.forEach((r, i) => r.classList.toggle("active", i === activeIdx));
+      const targetBtn = rows[activeIdx]?.querySelector(".d-voice-opt-main");
+      if (targetBtn) {
+        rows[activeIdx].scrollIntoView({ block: "nearest" });
+      }
+    }
+    ddWrap.onkeydown = (e) => {
+      if (e.key === "Escape" && menuOpen) {
+        e.preventDefault();
+        closeMenu();
+        ddBtn.focus();
+        return;
+      }
+      if (!menuOpen) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openMenu();
+          focusOption(0);
+        }
+        return;
+      }
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        focusOption(activeIdx < 0 ? 0 : activeIdx + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        focusOption(activeIdx <= 0 ? ddMenu.querySelectorAll(".d-voice-opt-row").length - 1 : activeIdx - 1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        const rows = ddMenu.querySelectorAll(".d-voice-opt-row");
+        if (activeIdx >= 0 && rows[activeIdx]) {
+          e.preventDefault();
+          rows[activeIdx].querySelector(".d-voice-opt-main")?.click();
+          ddBtn.focus();
+        }
       }
     };
     document.addEventListener("click", (e) => {

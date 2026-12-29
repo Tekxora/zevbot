@@ -603,12 +603,14 @@ pub fn call_setup_message(
         }
     });
 
+    let clean_id = model.trim_start_matches("models/");
     let supports_thinking = DEFAULT_LIVE_MODELS
         .iter()
-        .find(|m| m.id == model.trim_start_matches("models/"))
+        .find(|m| m.id == clean_id)
         .is_some_and(|m| m.supports_thinking);
     if supports_thinking {
-        gen_cfg["thinkingConfig"] = json!({ "thinkingLevel": "minimal" });
+        let level = if clean_id.contains("extended-thinking") { "low" } else { "minimal" };
+        gen_cfg["thinkingConfig"] = json!({ "thinkingLevel": level });
     }
 
     json!({
@@ -946,6 +948,16 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
             Err(e) => {
                 if should_failover_error(&e) && model_idx + 1 < chain.len() {
                     model_idx += 1;
+                    let _ = send_json(
+                        &mut socket,
+                        &json!({
+                            "type": "state",
+                            "state": "switching_model",
+                            "model": chain[model_idx],
+                            "reason": "connect_failover",
+                        }),
+                    )
+                    .await;
                     continue;
                 }
                 let _ = send_json(&mut socket, &json!({"type": "error", "code": "connect_failed", "message": e})).await;
@@ -1059,9 +1071,18 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                     }
                 }
                 up_msg = up.next() => {
-                    match up_msg {
-                        Some(Ok(tungstenite::Message::Text(t))) => {
-                            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                    let parsed_frame: Result<Option<Value>, Option<String>> = match up_msg {
+                        Some(Ok(tungstenite::Message::Text(t))) => Ok(serde_json::from_str::<Value>(&t).ok()),
+                        Some(Ok(tungstenite::Message::Binary(b))) => Ok(serde_json::from_slice::<Value>(&b).ok()),
+                        Some(Ok(tungstenite::Message::Close(frame))) => {
+                            let why = frame.map(|f| f.reason.to_string()).unwrap_or_default();
+                            Err(Some(why))
+                        }
+                        Some(Err(_)) | None => Err(None),
+                        _ => Ok(None),
+                    };
+                    match parsed_frame {
+                        Ok(Some(v)) => {
                                 if let Some(err_msg) = v["error"]["message"].as_str() {
                                     if should_failover_error(err_msg) {
                                         need_failover = Some("quota_or_error");
@@ -1137,7 +1158,9 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                                     return;
                                                 }
                                             }
-                                            if let Some(text) = part["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                            if part["thought"].as_bool() != Some(true)
+                                                && let Some(text) = part["text"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                                            {
                                                 let _ = send_json(&mut socket, &json!({
                                                     "type": "transcript",
                                                     "role": "assistant",
@@ -1148,22 +1171,14 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                         }
                                     }
                                     if sc["turnComplete"].as_bool() == Some(true) {
+                                        let _ = send_json(&mut socket, &json!({ "type": "turn_complete", "model": active_model })).await;
                                         let _ = send_json(&mut socket, &json!({ "type": "state", "state": "listening", "model": active_model })).await;
                                     }
                                 }
                                 }
                             }
-                        }
-                        Some(Ok(tungstenite::Message::Binary(b))) => {
-                            if let Ok(v) = serde_json::from_slice::<Value>(&b)
-                                && let Some(err_msg) = v["error"]["message"].as_str()
-                                && should_failover_error(err_msg)
-                            {
-                                need_failover = Some("quota_or_error");
-                            }
-                        }
-                        Some(Ok(tungstenite::Message::Close(frame))) => {
-                            let why = frame.map(|f| f.reason.to_string()).unwrap_or_default();
+                        Ok(None) => {}
+                        Err(Some(why)) => {
                             if why.is_empty() || should_failover_error(&why) {
                                 need_failover = Some("upstream_closed");
                             } else {
@@ -1171,10 +1186,9 @@ async fn run_call_session(app: AppState, mut socket: WebSocket, bot_id: String, 
                                 break;
                             }
                         }
-                        Some(Err(_)) | None => {
+                        Err(None) => {
                             need_failover = Some("upstream_disconnected");
                         }
-                        _ => {}
                     }
                 }
             }

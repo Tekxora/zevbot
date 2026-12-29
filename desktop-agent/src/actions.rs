@@ -293,7 +293,8 @@ async fn app_open(app: &str, args: &[String]) -> ActionOutcome {
 async fn app_focus(app: &str) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let script = format!("tell application \"{}\" to activate", app.replace('"', "\\\""));
+        let escaped = app.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], " ");
+        let script = format!("tell application \"{escaped}\" to activate");
         return match run_cmd("osascript", &["-e", &script], 10).await {
             Ok((0, _, _)) => ActionOutcome::ok(json!({ "focused": app })),
             Ok((_, _, err)) => ActionOutcome::err("app_error", err.trim()),
@@ -325,7 +326,8 @@ async fn app_focus(app: &str) -> ActionOutcome {
 async fn app_quit(app: &str) -> ActionOutcome {
     #[cfg(target_os = "macos")]
     {
-        let script = format!("tell application \"{}\" to quit", app.replace('"', "\\\""));
+        let escaped = app.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], " ");
+        let script = format!("tell application \"{escaped}\" to quit");
         return match run_cmd("osascript", &["-e", &script], 10).await {
             Ok((0, _, _)) => ActionOutcome::ok(json!({ "quit": app })),
             Ok((_, _, err)) => ActionOutcome::err("app_error", err.trim()),
@@ -343,7 +345,7 @@ async fn app_quit(app: &str) -> ActionOutcome {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        match run_cmd("pkill", &["-f", app], 10).await {
+        match run_cmd("pkill", &["-f", "--", app], 10).await {
             Ok((0, _, _)) => ActionOutcome::ok(json!({ "quit": app })),
             Ok((_, _, err)) => ActionOutcome::err("app_error", err.trim()),
             Err(e) => ActionOutcome::err("app_error", e),
@@ -426,7 +428,13 @@ async fn screen_capture(display: Option<u32>) -> ActionOutcome {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let cap_res = {
         let _ = display;
-        run_cmd("scrot", &[&tmp_str], 15).await
+        match run_cmd("scrot", &[&tmp_str], 15).await {
+            Ok((0, o, e)) => Ok((0, o, e)),
+            _ => {
+                let disp = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+                run_cmd("ffmpeg", &["-y", "-f", "x11grab", "-i", &disp, "-vframes", "1", &tmp_str], 15).await
+            }
+        }
     };
 
     match cap_res {

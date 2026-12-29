@@ -232,7 +232,10 @@ pub async fn connect_ws(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if owner_auth::enabled() && owner_request(&headers).is_err() {
+    if let Err(err) = owner_request(&headers) {
+        return err.into_response();
+    }
+    if owner_auth::enabled() && !owner_auth::authorized(&headers, true) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Sign in required" }))).into_response();
     }
     ws.on_upgrade(move |socket| handle_agent_socket(app, socket))

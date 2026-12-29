@@ -240,7 +240,7 @@ async fn serve() {
         bin_dir: programs.expect("the folder of this program"),
         user_name: env("USER_NAME", "the user"),
         default_harness,
-        run_timeout: runner::parse_run_timeout(&env("RUN_TIMEOUT_MINUTES", "60")),
+        run_timeout: runner::parse_run_timeout(&env("RUN_TIMEOUT_MINUTES", "0")),
         // Bots call back over this machine only, with a token that lives as long as the server.
         api_url: format!("http://127.0.0.1:{port}"),
         bot_token: hex(&random_bytes(24)),

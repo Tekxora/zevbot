@@ -27,8 +27,8 @@ const MAX_CALLS_PER_RESPONSE: usize = 32;
 /// Consecutive failed actions before the segment pauses with a report. Guards against loops.
 const MAX_CONSECUTIVE_FAILURES: usize = 8;
 
-/// Model rounds in one work segment. `ZEV_MAX_TOOL_ROUNDS` unset or invalid: 1000.
-/// 0 means unlimited; the Stop button and `RUN_TIMEOUT_MINUTES` still end a run.
+/// Model rounds in one work segment. `ZEV_MAX_TOOL_ROUNDS` unset, invalid, or 0: unlimited (None)
+/// so long 10-20+ hour runs never stop artificially; an explicit positive integer caps rounds.
 pub fn max_rounds() -> Option<usize> {
     parse_max_rounds(std::env::var("ZEV_MAX_TOOL_ROUNDS").ok().as_deref())
 }
@@ -36,7 +36,7 @@ fn parse_max_rounds(raw: Option<&str>) -> Option<usize> {
     match raw.map(str::trim).filter(|s| !s.is_empty()).map(str::parse::<usize>) {
         Some(Ok(0)) => None,
         Some(Ok(n)) => Some(n),
-        _ => Some(1000),
+        _ => None,
     }
 }
 /// Size of the model context, in characters, before earlier steps are folded into a summary.
@@ -5904,11 +5904,11 @@ mod tests {
         }
     }
     #[test]
-    fn round_limit_defaults_high_and_zero_is_unlimited() {
-        assert_eq!(parse_max_rounds(None), Some(1000));
-        assert_eq!(parse_max_rounds(Some("")), Some(1000));
-        assert_eq!(parse_max_rounds(Some("junk")), Some(1000));
-        assert_eq!(parse_max_rounds(Some("-5")), Some(1000));
+    fn round_limit_defaults_unlimited_and_positive_caps() {
+        assert_eq!(parse_max_rounds(None), None);
+        assert_eq!(parse_max_rounds(Some("")), None);
+        assert_eq!(parse_max_rounds(Some("junk")), None);
+        assert_eq!(parse_max_rounds(Some("-5")), None);
         assert_eq!(parse_max_rounds(Some("0")), None);
         assert_eq!(parse_max_rounds(Some(" 250 ")), Some(250));
     }
