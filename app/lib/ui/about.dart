@@ -7,6 +7,7 @@ import '../glass.dart';
 import '../markdown.dart';
 import '../store.dart';
 import '../theme.dart';
+import '../updater.dart';
 import 'common.dart';
 import 'settings.dart' show errorText;
 
@@ -29,8 +30,9 @@ Widget _button(String label, VoidCallback? onTap, {bool primary = false}) => Opa
 
 /// Settings → About: the server's version, an update to install, and the project's page.
 class AboutPanel extends StatefulWidget {
-  const AboutPanel({super.key, required this.store});
+  const AboutPanel({super.key, required this.store, this.updater});
   final Store store;
+  final AppUpdater? updater;
   @override
   State<AboutPanel> createState() => _AboutPanelState();
 }
@@ -141,6 +143,7 @@ class _AboutPanelState extends State<AboutPanel> {
             ),
           ],
         ),
+        _AndroidAppUpdateCard(store: widget.store, updater: widget.updater),
         if (about['products'] == true) ...[
           const GroupLabel('From the maker of ZevBot'),
           ZCard(
@@ -208,4 +211,94 @@ Future<void> askForStar(BuildContext context, Store store, bool Function() free)
   try {
     await store.call('POST', '/api/about/star', {'answer': answer ?? 'later'});
   } catch (_) {}
+}
+
+class _AndroidAppUpdateCard extends StatefulWidget {
+  const _AndroidAppUpdateCard({required this.store, this.updater});
+  final Store store;
+  final AppUpdater? updater;
+  @override
+  State<_AndroidAppUpdateCard> createState() => _AndroidAppUpdateCardState();
+}
+
+class _AndroidAppUpdateCardState extends State<_AndroidAppUpdateCard> {
+  AppUpdater get _u => widget.updater ?? AppUpdater.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _u.addListener(_onUpdate);
+    unawaited(_u.loadInstalledInfo());
+  }
+
+  @override
+  void dispose() {
+    _u.removeListener(_onUpdate);
+    super.dispose();
+  }
+
+  void _onUpdate() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_u.supported) return const SizedBox.shrink();
+    final info = _u.installed;
+    final avail = _u.available;
+    final phase = _u.phase;
+    final busy = phase == UpdatePhase.checking ||
+        phase == UpdatePhase.downloading ||
+        phase == UpdatePhase.verifying ||
+        phase == UpdatePhase.installing;
+    final title = avail != null ? 'App update ${avail.versionName}' : 'Android app';
+    final subtitle = info != null && info.versionName.isNotEmpty
+        ? 'Version ${info.versionName} (${info.versionCode})'
+        : 'Installed on this device';
+    final progressPct = _u.downloadProgress != null ? ' ${(_u.downloadProgress! * 100).round()}%' : '';
+    final statusLine = phase == UpdatePhase.downloading ? 'Downloading$progressPct…' : _u.message;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: ZCard(
+        padding: const EdgeInsets.all(18),
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Z.t(18, weight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              Text(subtitle, style: Z.t(14, color: Z.textDim)),
+              if (avail != null && avail.notes.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(avail.notes, style: Z.t(14, color: Z.textDim)),
+                ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  if (phase == UpdatePhase.needsPermission) ...[
+                    _button('Allow app installs', () => _u.openInstallPermissionSettings(), primary: true),
+                    _button('Install', () => _u.installDownloaded()),
+                  ] else if (phase == UpdatePhase.readyToInstall || phase == UpdatePhase.available) ...[
+                    _button('Install update', () => _u.installDownloaded(), primary: true),
+                  ] else ...[
+                    _button(
+                      busy ? 'Checking…' : 'Check for app update',
+                      busy ? null : () => _u.checkForUpdate(widget.store.api, manual: true, autoDownloadAndInstall: true),
+                      primary: true,
+                    ),
+                  ],
+                ],
+              ),
+              if (statusLine.isNotEmpty)
+                Note(statusLine, color: phase == UpdatePhase.error ? Z.danger : Z.text, margin: const EdgeInsets.only(top: 12)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

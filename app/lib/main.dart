@@ -11,6 +11,7 @@ import 'markdown.dart';
 import 'notify.dart';
 import 'store.dart';
 import 'theme.dart';
+import 'updater.dart';
 import 'ui/about.dart';
 import 'desktop/desktop_controller.dart';
 import 'ui/chat.dart';
@@ -299,6 +300,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
       _starTimer ??= Timer(const Duration(seconds: 6), () {
         if (mounted && _idle) askForStar(context, store, () => mounted && _idle);
       });
+      unawaited(AppUpdater.instance.maybeAutoCheck(widget.api, prefs: widget.prefs));
     } on LoginRequired {
       return;
     } catch (e) {
@@ -333,6 +335,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
       store.resumed();
       Notifier.instance.setForegroundState(foreground: true, activeBotId: store.activeId);
       _syncPushService();
+      unawaited(AppUpdater.instance.maybeAutoCheck(widget.api, prefs: widget.prefs));
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       store.paused();
       Notifier.instance.setForegroundState(foreground: false, activeBotId: null);

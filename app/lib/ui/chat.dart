@@ -18,6 +18,7 @@ import '../glass.dart';
 import '../markdown.dart';
 import '../store.dart';
 import '../theme.dart';
+import '../updater.dart';
 import 'agents.dart';
 import 'common.dart';
 import 'live_call.dart';
@@ -574,6 +575,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     } catch (_) {}
     try {
+      AppUpdater.instance.setBusy('recording', true);
       await _voiceChannel.invokeMethod<String>('startRecording');
       if (mounted) setState(() => _voiceLiveMode = false);
     } catch (_) {
@@ -819,6 +821,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       path = await _voiceChannel.invokeMethod<String>('stopRecording');
     } catch (_) {}
+    AppUpdater.instance.setBusy('recording', false);
     await _sendRecording(path, 'audio/mp4');
   }
 

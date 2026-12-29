@@ -6,6 +6,7 @@ mod adapters;
 mod agents;
 mod ai;
 mod app_actions;
+mod app_update;
 mod bookmarks;
 mod bot_api;
 mod broker;
@@ -372,6 +373,8 @@ pub(crate) fn api_router() -> Router<AppState> {
         .route("/about/check", post(about::check_now))
         .route("/about/update", post(about::update))
         .route("/about/star", post(about::star))
+        .route("/app/android/update", get(app_update::metadata))
+        .route("/app/android/apk", get(app_update::download_apk))
         .route("/ai", get(ai::list).post(ai::configure))
         .route("/ai/fallback", axum::routing::put(ai::set_fallback))
         .route("/ai/{id}", axum::routing::delete(ai::remove))

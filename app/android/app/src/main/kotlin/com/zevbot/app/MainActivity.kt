@@ -674,6 +674,7 @@ class MainActivity : FlutterActivity() {
         ZevPdfChannel.register(flutterEngine.dartExecutor.binaryMessenger)
         ZevFilesChannel.register(flutterEngine.dartExecutor.binaryMessenger, this)
         ZevLiveCallAudio.register(flutterEngine.dartExecutor.binaryMessenger, this)
+        ZevAppUpdater.register(flutterEngine.dartExecutor.binaryMessenger, this)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zev/push_service")
         pushChannel = channel
         channel.setMethodCallHandler { call, result ->

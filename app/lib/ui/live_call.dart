@@ -12,6 +12,7 @@ import '../glass.dart';
 import '../markdown.dart';
 import '../store.dart';
 import '../theme.dart';
+import '../updater.dart';
 
 /// Full-duplex Gemini Live Call overlay screen with organic animated bot orb
 /// and an inline Live Visuals panel (articles, images, files, cards, links).
@@ -103,6 +104,7 @@ class _LiveCallScreenState extends State<LiveCallScreen> with TickerProviderStat
     super.initState();
     _orbCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
     _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat(reverse: true);
+    AppUpdater.instance.setBusy('live_call', true);
     _audioChannel.setMethodCallHandler(_onAudioEvent);
     _startCall();
   }
@@ -114,6 +116,7 @@ class _LiveCallScreenState extends State<LiveCallScreen> with TickerProviderStat
     _ws?.close();
     _audioChannel.setMethodCallHandler(null);
     _audioChannel.invokeMethod('stopCall').catchError((_) {});
+    AppUpdater.instance.setBusy('live_call', false);
     _whisperCtrl.dispose();
     _orbCtrl.dispose();
     _pulseCtrl.dispose();

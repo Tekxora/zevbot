@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
+import 'updater.dart';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -275,6 +277,8 @@ class ZevApi implements Backend {
   /// Files of any size go up in 4 MB pieces; a dropped connection resumes from what the server has.
   @override
   Future<Map<String, dynamic>> uploadFile(String botId, String name, int size, Future<Uint8List> Function(int start, int end) read, void Function(int sent) progress) async {
+    AppUpdater.instance.beginBusy('upload');
+    try {
     final rnd = Random.secure();
     final upload = List.generate(16, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
     final base = '/api/bots/${Uri.encodeComponent(botId)}/files/chunks';
@@ -324,6 +328,9 @@ class ZevApi implements Backend {
         // still offline: the next try asks again
       }
       progress(offset);
+    }
+    } finally {
+      AppUpdater.instance.endBusy('upload');
     }
   }
 
