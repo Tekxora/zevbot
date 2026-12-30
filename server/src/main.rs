@@ -57,6 +57,7 @@ mod rounds;
 mod routine_api;
 mod hostjobs;
 mod http;
+mod resume;
 mod runner;
 mod s3;
 mod storage;

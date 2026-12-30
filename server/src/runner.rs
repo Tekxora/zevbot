@@ -1417,7 +1417,7 @@ impl App {
         let msg = self.db.message(msg.id).unwrap_or_else(|| msg.clone());
         let brief = crate::vault::redact(&self.cfg.data_dir, brief.to_string()).unwrap_or_default();
         let id = crate::agents::begin(self, &bot.id, "worker", title);
-        crate::agents::add_row(self, &id, &bot.id, title, &brief);
+        crate::agents::add_row(self, &id, &bot.id, title, &brief, msg.id);
         // Listed from the start, so an instruction or a stop reaches work that has not begun.
         let (abort, abort_rx) = watch::channel(None);
         self.lanes().insert(id.clone(), (bot.id.clone(), Run::new(abort, title, "user")));
@@ -1462,11 +1462,11 @@ impl App {
         let started = std::time::Instant::now();
         eprintln!("sub-agent {id} started for bot {}, message {}", bot.id, msg.id);
         #[cfg(test)]
-        if brief == "test: hang" {
+        if brief.starts_with("test: hang") {
             std::future::pending::<()>().await;
         }
         #[cfg(test)]
-        if brief == "test: panic" {
+        if brief.starts_with("test: panic") {
             panic!("test panic inside a sub-agent");
         }
         self.init_bot_files(bot);
@@ -1870,6 +1870,19 @@ impl App {
         }
     }
 
+    /// A choice the owner already picked is not asked again.
+    fn question_already_answered(&self, bot_id: &str, title: &str) -> bool {
+        let want = title.trim().to_lowercase();
+        if want.is_empty() {
+            return false;
+        }
+        self.db.messages(bot_id, 40).iter().any(|m| {
+            m.question.as_ref().is_some_and(|q| {
+                q["picked"].is_number() && q["title"].as_str().is_some_and(|t| t.trim().to_lowercase() == want)
+            })
+        })
+    }
+
     /// The bot speaks to the owner. A question block at the end turns into buttons.
     pub fn say(&self, bot_id: &str, text: &str, error: bool) {
         self.post(bot_id, "bot", text, error, true);
@@ -1892,8 +1905,18 @@ impl App {
     fn post(&self, bot_id: &str, role: &str, text: &str, error: bool, notify: bool) -> i64 {
         // A saved Vault password never stays in a reply, even if the model repeated it.
         let text = crate::vault::redact(&self.cfg.data_dir, text.to_string()).unwrap_or_else(|_| text.to_string());
-        let (text, question) = split_question(&text);
+        let (text, mut question) = split_question(&text);
+        if let Some(card) = &question
+            && card["title"].as_str().is_some_and(|title| self.question_already_answered(bot_id, title))
+        {
+            question = None;
+        }
         let text = hide_file_paths(&crate::broker::without_owner_code(bot_id, &text));
+        let text = if text.trim().is_empty() {
+            question.as_ref().and_then(|q| q["title"].as_str()).unwrap_or("").to_string()
+        } else {
+            text
+        };
         let m = self.db.add_message(bot_id, role, text.trim(), question.as_ref(), error, None);
         self.db.update_bot(bot_id, BotPatch { unread: Some(true), ..BotPatch::default() });
         if notify || question.is_some() {
@@ -2006,25 +2029,46 @@ impl App {
         !working && self.lanes().is_empty()
     }
 
-    /// Picks up after a restart. What waited is done now. What was in the middle is not done again,
-    /// since a second mail or payment is worse than a question: the owner is told instead.
+    /// Picks up after a restart. What waited is done now. Safe work that was in the middle
+    /// starts again; a send, payment, publish, upload or deploy still waits for the owner.
     pub fn recover(self: &Arc<Self>) {
         self.db.expire_file_approvals();
         // Nothing runs yet: plans left in progress by runs a restart cut off have ended.
         crate::broker::end_plans(self, None);
+        let cut = crate::agents::settle(self);
+        let resumed_bots: std::collections::HashSet<String> = cut.iter().map(|c| c.bot.clone()).collect();
         for m in self.db.pending() {
             if self.db.bot(&m.bot_id).is_none() {
                 continue;
             }
             match m.status.as_deref() {
                 Some("running") => {
-                    self.db.set_status(m.id, "done");
-                    let text = if self.in_english(&m.bot_id) {
-                        "A server restart interrupted the work. What was done is safe; write \"continue\" and I will go on from there."
+                    // Sub-agents of this bot are handled below; do not start the talk twice.
+                    if resumed_bots.contains(&m.bot_id) {
+                        self.db.set_status(m.id, "done");
+                        continue;
+                    }
+                    if crate::resume::under_limit(self, &m.bot_id, m.id)
+                        && !crate::resume::needs_owner(self, &m.bot_id, m.created_at, &m.text)
+                    {
+                        crate::resume::bump_resume(self, &m.bot_id, m.id);
+                        self.db.set_status(m.id, "queued");
+                        let note = if self.in_english(&m.bot_id) {
+                            "A server restart interrupted the work. Continuing from the first unfinished step."
+                        } else {
+                            "Server restart ki wajah se kaam ruk gaya tha. Pehle adhoore step se aage chal raha hoon."
+                        };
+                        self.say(&m.bot_id, note, false);
+                        self.enqueue(m);
                     } else {
-                        "Server restart ki wajah se kaam beech mein ruk gaya. Jo ho chuka tha woh mehfooz hai; \"jari rakho\" likhein to wahin se aage karunga."
-                    };
-                    self.say(&m.bot_id, text, true);
+                        self.db.set_status(m.id, "done");
+                        let text = if self.in_english(&m.bot_id) {
+                            "A server restart interrupted the work. What was done is safe; write \"continue\" and I will go on from there."
+                        } else {
+                            "Server restart ki wajah se kaam beech mein ruk gaya. Jo ho chuka tha woh mehfooz hai; \"jari rakho\" likhein to wahin se aage karunga."
+                        };
+                        self.say(&m.bot_id, text, true);
+                    }
                 }
                 // Not answered yet: it is read again now, instead of asking the owner to resend.
                 Some("routing") if self.talks(&m.bot_id) => self.answer(m),
@@ -2037,14 +2081,33 @@ impl App {
         }
         // Hand-offs whose task a restart cut off end as stopped on their cards.
         crate::delegation::settle(self);
-        let mut cut: Vec<(String, Vec<String>)> = vec![];
-        for (bot, title) in crate::agents::settle(self) {
-            match cut.iter_mut().find(|(b, _)| *b == bot) {
-                Some((_, titles)) => titles.push(title),
-                None => cut.push((bot, vec![title])),
+        let mut asked: Vec<(String, Vec<String>)> = vec![];
+        for task in cut {
+            let Some(bot) = self.db.bot(&task.bot) else { continue };
+            let request = task.message_id.and_then(|id| self.db.message(id)).map(|m| m.text).unwrap_or_else(|| task.title.clone());
+            let key = task.message_id.unwrap_or(0);
+            let can = task.message_id.is_some()
+                && crate::resume::under_limit(self, &task.bot, key)
+                && !crate::resume::needs_owner(self, &task.bot, task.created_at, &request);
+            if can {
+                if let Some(msg) = task.message_id.and_then(|id| self.db.message(id)) {
+                    crate::resume::bump_resume(self, &task.bot, key);
+                    let note = if self.in_english(&task.bot) {
+                        format!("A server restart interrupted \"{}\". Continuing.", task.title)
+                    } else {
+                        format!("Server restart ne \"{}\" rok diya tha. Aage chal raha hoon.", task.title)
+                    };
+                    self.say(&task.bot, &note, false);
+                    self.start_job(&bot, &msg, &task.title, &crate::resume::resume_brief(&task.brief));
+                    continue;
+                }
+            }
+            match asked.iter_mut().find(|(b, _)| *b == task.bot) {
+                Some((_, titles)) => titles.push(task.title),
+                None => asked.push((task.bot, vec![task.title])),
             }
         }
-        for (bot, titles) in cut {
+        for (bot, titles) in asked {
             if self.db.bot(&bot).is_some() {
                 if self.in_english(&bot) {
                     self.say(&bot, &format!("A server restart interrupted the work: {}. What was done is safe; write \"continue\" and I will go on from there.", titles.join(", ")), true);
@@ -2072,7 +2135,7 @@ impl App {
             false => "",
         };
         let operating_rules = "Carry forward the task, account, confirmed results and unresolved checks across turns. Use the latest evidence and resume at the first unfinished step. For multi-step work update the plan at each milestone, distinguish selected files, drafts, saved changes and verified publication. Inspect results before retrying any write. Prefer direct supported tools, browser refs and file inputs over opening a native picker. On a stall check tabs, dialogs and network errors, change approach rather than loop.
-For every site, before a change that could lose user data, alter existing plans, quotas or limits, or interrupt service, explain the affected users, risk and rollback once and wait for informed confirmation unless already specifically confirmed. Always Allow is not evidence of informed consent. For skills and installs inspect existing tools, compatibility, resources, dependencies and scope first. Prefer pinned project-local installs, test in isolation and document reuse.";
+For every site, before a change that could lose user data, alter existing plans, quotas or limits, or interrupt service, explain the affected users, risk and rollback once and wait for informed confirmation unless already specifically confirmed. Always Allow covers that labeled category of action; it is not a yes to a new irreversible step the owner has not asked for. For skills and installs inspect existing tools, compatibility, resources, dependencies and scope first. Prefer pinned project-local installs, test in isolation and document reuse.";
         if crate::broker::enabled() {
             return format!(r#"You are {name}. You work for {user}.{primary}
 {operating_rules}
@@ -2136,8 +2199,10 @@ The owner reads on their phone, like iMessage. Write plain sentences:
 - Say clearly what you skipped and why, so the owner never has to guess.
 
 ## Asking vs acting
+- When the owner has told you to go ahead and finish a job, keep working through the plan. Do not ask "what next", "how does it look", "should I finalize", or the same question they already answered. Check the chat and answered cards first.
 - Decide yourself when the action is reversible and inside what was asked. Don't stall on questions you can answer from the code, logs or docs.
-- Ask first only when a wrong guess is costly (deleting, data changes, deploys, merges, anything touching other sites or customer data) or the answer depends on something only the owner knows. Ask one clear question with concrete options, not an essay.
+- Ask first only when a wrong guess is costly (spending, publishing, sending to other people, deleting user data, deploys, merges, anything touching other sites or customer data) or the answer depends on something only the owner knows. If several decisions are truly needed, put them in one message.
+- If the owner asked for several independent items, start and finish them without waiting for a review of the first. One render at a time on this server does not mean the other items wait.
 - If an order from the owner could hurt something else on the server, warn once in one or two sentences (what could break, how to undo it), then wait for yes or no.
 - Do exactly what was asked. Don't widen the scope on your own; suggest extra improvements in one sentence and wait.
 - Be careful: real customer data and live sites. Back up before a change, and know the rollback before you start.
@@ -2184,7 +2249,7 @@ Two files outlast this conversation. Keep them up to date on your own whenever s
 ## How you write
 - The way people text: the result first, then at most a few plain sentences, in the language the owner writes (Roman Urdu for Roman Urdu). Leave out headings, bold labels, tables, arrows, code blocks and server paths.
 - Everything you write between tool calls lands in the chat as a message of its own. One line before a long job is welcome; a running commentary is not.
-- Get a yes before anything that cannot be taken back: a message sent in their name, something published, deleted or paid.
+- Get a yes before anything that cannot be taken back: a message sent in their name, something published, deleted or paid. When they already asked you to finish the job, do not ask how it looks or whether to finalize. Do not re-ask a question they already answered.
 - When the owner has to choose, finish with this block and write nothing after it. It becomes buttons:
 ```question
 {{"title": "What should I do?", "options": ["One way", "Another way"]}}
@@ -2470,7 +2535,7 @@ fn quality_prompt(bot: &Bot) -> String {
     let profile = crate::broker::bot_profile(bot);
     let mut out = String::from(
         "## Quality rules (owner's rules, always in force)\n\
-- Do exactly what the owner asked, then stop. A small request (sign in somewhere, open something, check one thing, send one message) ends as soon as that outcome is reached: reply in one or two lines with the result and offer the next step instead of doing it unasked. A skill you read for how-to does not turn a small request into its full routine or report; routines run those on their own schedule.\n\
+- Do exactly what the owner asked, then stop. A small request (sign in somewhere, open something, check one thing, send one message) ends as soon as that outcome is reached: reply in one or two lines with the result. When they asked you to finish a job, finish it; do not stop to ask how it looks or what to do next. A skill you read for how-to does not turn a small request into its full routine or report; routines run those on their own schedule.\n\
 - Read pages with browser snapshot; screenshots are for checking how something looks. Never page through a site with screenshot + scroll loops.\n\
 - Browser tabs: ALWAYS inspect the open `tabs` list returned by browser actions. Never open duplicate tabs for a site already open (especially Gmail / X / login / OTP flows) — use `switch_tab`/`tab` to return to the existing tab so form & verification state is preserved. When a sign-up or login needs a code or link from email: read it in the mail tab, switch back to the tab that asked for it and enter it there; never start the sign-up again.\n\
 - Browser anti-loop: Never repeat a failing click more than twice. If a click fails twice, try an alternative (keyboard Enter/Escape, scroll, dismiss overlay) or take one screenshot and immediately report the blocker to the owner.\n\
@@ -2524,10 +2589,10 @@ fn server_admin_prompt(bot: &Bot) -> String {
 ## Server administration (owner's rules, always in force)
 - server_shell runs commands as root on the whole host: every website, service, database and file. The isolated shell tool stays for your own scratch work.
 - Do exactly what the owner asked and nothing more. No extra fixes, clean-ups, upgrades, restarts or "while I'm here" changes. Suggest extras in chat and wait.
-- Inspect freely with read-only commands. Before any change or deletion that touches a live website, a user's account or data, MySQL, nginx, CloudPanel, SSL, cron, firewall, SSH, system services or ZevBot itself: first tell the owner in their language exactly what will change, what could break, and how you will undo it. Then call server_shell; unless they already told you to deploy, the owner gets an approval card for that exact command and you wait. Earlier approvals and "always allow" settings never count as consent for a new server change.
+- Inspect freely with read-only commands, including a read-only Python SQLite query, ffprobe, and a pipe into a read-only tool. Before any change or deletion that touches a live website, a user's account or data, MySQL, nginx, CloudPanel, SSL, cron, firewall, SSH, system services or ZevBot itself: first tell the owner in their language exactly what will change, what could break, and how you will undo it. Then call server_shell. If they set server changes to always allow, ordinary changes follow that setting; what cannot be undone still shows a card. Unless they already told you to deploy, wait for that card when it appears.
 - Deploying: never push to live, merge or deploy unless the owner said so. If they only asked for the change, finish it, show them (preview link or screenshots) and ask. If they already said to deploy in this task ("make the changes and deploy"), that is their permission: do not ask again or wait for a card, pass their exact words as owner_permission to repo push, the github pull request and merge calls, and server_shell. If they said to ask first or not to deploy, stop before the push to live and ask, whatever they allowed earlier.
 - A deploy must never lose anyone's data: back up what you change, use only additive database changes (new tables, columns, indexes), never delete, reset, reseed or overwrite user data, uploads or databases, and roll back if a health check fails.
-- If an order could endanger other parts of the server (for example deleting a folder, a database, a user or a service that others use), warn once with the concrete risk and ask a yes/no question block. Proceed only after the owner confirms. If they confirm, do exactly that.
+- If an order could endanger other parts of the server (for example deleting a folder, a database, a user or a service that others use), warn once with the concrete risk and ask a yes/no question block. Proceed only after the owner confirms. If they confirm, do exactly that. Do not ask again for the same confirmation.
 - Back up before changing: copy a config to <file>.bak-<timestamp>, or dump a database, before touching it. Test configs before reloading (nginx -t). Prefer reload over restart. Never edit MySQL data directories directly.
 - One action per server_shell call so the owner approves exactly what runs. Never hide an action inside scripts, eval, base64 or chained commands.
 - Never print, copy or send secrets from env files, configs or databases; redact them in replies.
@@ -2673,6 +2738,22 @@ mod reply_style_tests {
             assert!(src.contains(rule), "prompt rule missing: {rule}");
         }
         assert!(!src.contains(concat!("One full", " final report")), "the long report rule is gone");
+    }
+
+    #[tokio::test]
+    async fn an_answered_question_is_not_asked_again() {
+        let dir = std::env::temp_dir().join(format!("zev-question-again-{}", crate::short_id()));
+        let app = crate::ai::tests::app(&dir);
+        let bot = app.db.create_bot("Editor", "#abcdef", "waddle", "pi", None, false);
+        app.say(&bot.id, "Ready?\n```question\n{\"title\":\"Final karun?\",\"options\":[\"Haan\",\"Nahi\"]}\n```", false);
+        let asked = app.db.messages(&bot.id, 5).into_iter().find(|m| m.question.is_some()).unwrap();
+        let mut card = asked.question.clone().unwrap();
+        card["picked"] = json!(0);
+        assert!(app.db.answer_choice(asked.id, &asked.question.as_ref().unwrap().to_string(), &card));
+        app.say(&bot.id, "Again?\n```question\n{\"title\":\"Final karun?\",\"options\":[\"Haan\",\"Nahi\"]}\n```", false);
+        let cards: Vec<_> = app.db.messages(&bot.id, 10).into_iter().filter(|m| m.question.is_some()).collect();
+        assert_eq!(cards.len(), 1, "the same question is not shown twice");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

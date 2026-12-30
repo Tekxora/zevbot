@@ -43,7 +43,27 @@ pub fn init(c: &rusqlite::Connection) -> rusqlite::Result<()> {
            finished_at INTEGER
          );
          CREATE INDEX IF NOT EXISTS agent_tasks_bot ON agent_tasks(bot_id, created_at);",
-    )
+    )?;
+    let has_message: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_tasks') WHERE name = 'message_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_message {
+        c.execute_batch("ALTER TABLE agent_tasks ADD COLUMN message_id INTEGER")?;
+    }
+    Ok(())
+}
+
+/// A worker a restart cut off, with enough to start it again.
+pub struct Cut {
+    #[allow(dead_code)]
+    pub id: String,
+    pub bot: String,
+    pub title: String,
+    pub brief: String,
+    pub message_id: Option<i64>,
+    pub created_at: i64,
 }
 
 tokio::task_local! {
@@ -451,10 +471,10 @@ pub fn running(bot: &str) -> Vec<(String, String)> {
     live().iter().filter(|a| a.kind == "worker" && a.bot == bot).map(|a| (a.id.clone(), a.title.clone())).collect()
 }
 
-pub fn add_row(app: &App, id: &str, bot: &str, title: &str, brief: &str) {
+pub fn add_row(app: &App, id: &str, bot: &str, title: &str, brief: &str, message_id: i64) {
     let _ = app.db.conn().execute(
-        "INSERT OR IGNORE INTO agent_tasks (id, bot_id, kind, title, brief, status, created_at) VALUES (?1, ?2, 'worker', ?3, ?4, 'running', ?5)",
-        rusqlite::params![id, bot, title, brief, crate::db::now()],
+        "INSERT OR IGNORE INTO agent_tasks (id, bot_id, kind, title, brief, status, created_at, message_id) VALUES (?1, ?2, 'worker', ?3, ?4, 'running', ?5, ?6)",
+        rusqlite::params![id, bot, title, brief, crate::db::now(), message_id],
     );
 }
 
@@ -487,12 +507,24 @@ pub fn recent(app: &App, bot: &str, limit: i64) -> Vec<Value> {
 }
 
 /// After a restart: workers that were running when the server stopped are marked stopped.
-/// Returns them as (bot, title), so the owner hears about it.
-pub fn settle(app: &App) -> Vec<(String, String)> {
-    let cut: Vec<(String, String)> = {
+/// Returns them so recover can resume safe work or tell the owner.
+pub fn settle(app: &App) -> Vec<Cut> {
+    let cut: Vec<Cut> = {
         let c = app.db.conn();
-        c.prepare("SELECT bot_id, title FROM agent_tasks WHERE status = 'running' ORDER BY created_at")
-            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        c.prepare("SELECT id, bot_id, title, brief, message_id, created_at FROM agent_tasks WHERE status = 'running' ORDER BY created_at")
+            .and_then(|mut s| {
+                s.query_map([], |r| {
+                    Ok(Cut {
+                        id: r.get(0)?,
+                        bot: r.get(1)?,
+                        title: r.get(2)?,
+                        brief: r.get(3)?,
+                        message_id: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                })?
+                .collect()
+            })
             .unwrap_or_default()
     };
     let _ = app.db.conn().execute(
