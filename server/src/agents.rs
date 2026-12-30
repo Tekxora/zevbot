@@ -617,9 +617,23 @@ pub async fn ffmpeg_tracked(
     let stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let err_task = tokio::spawn(async move {
+        // Keep the tail: ffmpeg summaries sit at the end, and an unbounded log can OOM botd.
+        const MAX: usize = 2 * 1024 * 1024;
         let mut buf = Vec::new();
         if let Some(e) = stderr.as_mut() {
-            let _ = e.read_to_end(&mut buf).await;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match e.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.len() > MAX {
+                            let drop = buf.len() - MAX;
+                            buf.drain(..drop);
+                        }
+                    }
+                }
+            }
         }
         buf
     });

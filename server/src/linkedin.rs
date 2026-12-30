@@ -842,7 +842,12 @@ async fn upload_image(
     Ok(urn)
 }
 
-async fn upload_video(token: &str, owner: &str, bytes: &[u8]) -> Result<String, String> {
+async fn upload_video(token: &str, owner: &str, path: &Path) -> Result<String, String> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let size = tokio::fs::metadata(path)
+        .await
+        .map_err(|_| "Cannot read video file")?
+        .len();
     let init = client()?
         .post(format!(
             "{}/rest/videos?action=initializeUpload",
@@ -852,7 +857,7 @@ async fn upload_video(token: &str, owner: &str, bytes: &[u8]) -> Result<String, 
         .json(&json!({
             "initializeUploadRequest": {
                 "owner": owner,
-                "fileSizeBytes": bytes.len(),
+                "fileSizeBytes": size,
                 "uploadCaptions": false,
                 "uploadThumbnail": false
             }
@@ -882,22 +887,34 @@ async fn upload_video(token: &str, owner: &str, bytes: &[u8]) -> Result<String, 
         return Err("LinkedIn sent no video upload instructions".into());
     }
     let mut part_ids = vec![];
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| "Cannot read video file")?;
     for step in &instructions {
         let url = step["uploadUrl"]
             .as_str()
             .ok_or("LinkedIn sent no video upload URL")?;
-        let first = step["firstByte"].as_u64().unwrap_or(0) as usize;
-        let last = step["lastByte"]
-            .as_u64()
-            .unwrap_or((bytes.len().saturating_sub(1)) as u64) as usize;
-        if first > last || last >= bytes.len() {
+        let first = step["firstByte"].as_u64().unwrap_or(0);
+        let last = step["lastByte"].as_u64().unwrap_or(size.saturating_sub(1));
+        if first > last || last >= size {
             return Err("LinkedIn video upload range is invalid".into());
         }
+        let len = (last - first + 1) as usize;
+        if len > 64 * 1024 * 1024 {
+            return Err("LinkedIn video upload part is larger than 64 MiB".into());
+        }
+        let mut part = vec![0u8; len];
+        file.seek(std::io::SeekFrom::Start(first))
+            .await
+            .map_err(|_| "Cannot read video file")?;
+        file.read_exact(&mut part)
+            .await
+            .map_err(|_| "Cannot read video file")?;
         let put = client()?
             .put(url)
             .bearer_auth(token)
             .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes[first..=last].to_vec())
+            .body(part)
             .send()
             .await
             .map_err(|_| "LinkedIn video upload interrupted")?;
@@ -967,11 +984,7 @@ pub async fn publish_with_settings(
     let files = find_media(app, media).await;
     let mut media_urn = None;
     if let Some((path, _name)) = files.iter().find(|(_, n)| kind_of(n).2) {
-        let bytes = match tokio::fs::read(path).await {
-            Ok(b) => b,
-            Err(e) => return Outcome::Failed(format!("Cannot read video file: {e}")),
-        };
-        match upload_video(&creds.access_token, &author, &bytes).await {
+        match upload_video(&creds.access_token, &author, path).await {
             Ok(urn) => media_urn = Some(urn),
             Err(why) => return Outcome::Failed(why),
         }
