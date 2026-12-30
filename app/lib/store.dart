@@ -108,7 +108,7 @@ class Store extends ChangeNotifier {
     }
   }
 
-  static bool isOpenWork(Json d) => d['status'] == 'queued' || d['status'] == 'running';
+  static bool isOpenWork(Json d) => d['status'] == 'queued' || d['status'] == 'paused' || d['status'] == 'running';
 
   /// Tasks a Bot handed out that are not finished yet.
   List<Json> openWork(String? fromBot) => delegations.where((d) => d['fromBot'] == fromBot && isOpenWork(d)).toList();

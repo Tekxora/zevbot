@@ -611,7 +611,7 @@ impl App {
     }
 
     /// The bot that gets the answer to this message: the one that asked, or the one it works for.
-    fn answers_to(&self, m: &Message) -> Option<String> {
+    pub fn answers_to(&self, m: &Message) -> Option<String> {
         match m.role.as_str() {
             "peer" => m.from_bot.clone(),
             "reply" => self.on_behalf.lock().unwrap().get(&m.id).cloned(),
@@ -977,6 +977,29 @@ impl App {
         next
     }
 
+    /// Teammates' answers that wait together are read in one run: each run sends the whole context.
+    fn with_other_replies(&self, mut msg: Message) -> (Message, Vec<i64>) {
+        const MOST: usize = 8;
+        let plain = |m: &Message| m.role == "reply" && self.answers_to(m).is_none();
+        if !plain(&msg) {
+            return (msg, vec![]);
+        }
+        let mut more = vec![];
+        if let Some(line) = self.state().get_mut(&msg.bot_id) {
+            let mut rest = std::collections::VecDeque::new();
+            for m in line.queue.drain(..) {
+                if more.len() < MOST && plain(&m) { more.push(m) } else { rest.push_back(m) }
+            }
+            line.queue = rest;
+        }
+        more.sort_by_key(|m| m.id);
+        for m in &more {
+            let name = m.from_bot.as_deref().and_then(|id| self.db.bot(id)).map_or("another teammate".to_string(), |b| b.name);
+            msg.text.push_str(&format!("\n\n[Also arrived: the reply from {name}]\n{}", m.text));
+        }
+        (msg, more.iter().map(|m| m.id).collect())
+    }
+
     async fn drain(self: Arc<Self>, bot_id: String) {
         loop {
             if self.closing.load(Ordering::SeqCst) {
@@ -986,6 +1009,7 @@ impl App {
                 self.show_work(&bot_id);
                 break;
             };
+            let (msg, more) = self.with_other_replies(msg);
             let before = self.db.last_id();
             if let Some(bot) = self.db.bot(&bot_id) {
                 // The run gets its own task: a panic inside it (or the watchdog cancelling it)
@@ -1021,7 +1045,19 @@ impl App {
             if self.closing.load(Ordering::SeqCst) {
                 return; // left "running": the next start reports it
             }
+            // The AI limit stopped work for a teammate: nothing is answered now. It is not done.
+            if crate::limits::holds(&self, &bot_id, msg.id) {
+                self.db.set_status(msg.id, "paused");
+                crate::delegation::waits(&self, &msg);
+                continue;
+            }
             self.db.set_status(msg.id, "done");
+            if !more.is_empty() {
+                crate::limits::also(&self, &bot_id, msg.id, &more);
+                for id in more {
+                    self.db.set_status(id, "done");
+                }
+            }
             if msg.role == "peer" || self.answers_to(&msg).is_some() {
                 self.answer_peer(&msg, before);
             }
@@ -1080,6 +1116,9 @@ impl App {
             _ => msg.text.clone(),
         };
 
+        if crate::limits::begins_again(msg.id) {
+            prompt.push_str("\n\n(From the runtime: you began this earlier and the AI usage limit stopped you. First check what is already done in the files, jobs and chat, and go on from the first unfinished step. Never repeat a finished post, upload, push or payment.)");
+        }
         if let Some(context) = msg
             .question
             .as_ref()
@@ -1214,7 +1253,9 @@ impl App {
             // there is one, has already been sent; clients keep a draft only until that arrives.
             self.send(json!({"type":"draft","botId":id,"text":""}));
             // Stopped work says nothing more: what it was about to announce did not happen.
-            if let Some(text) = held.finish().filter(|_| abort_rx.borrow().is_none()) {
+            // Nor does work the AI limit cut off: its first line ("let me look...") is not the result.
+            let cut = !errors.is_empty() && crate::limits::was_hit(&id);
+            if let Some(text) = held.finish().filter(|_| abort_rx.borrow().is_none() && !cut) {
                 match &asker {
                     Some(a) => self.tell(&id, Some(a), &text, false),
                     None => self.say_routine(&id, &text),
@@ -1975,6 +2016,10 @@ impl App {
         for (id, _) in crate::agents::running(bot_id) {
             self.stop_job(&id, Some(bot_id));
         }
+        for m in crate::limits::held(self, bot_id) {
+            self.db.set_status(m.id, "done");
+            dropped.push(m);
+        }
         crate::limits::clear(self, bot_id);
         crate::delegation::dropped(self, &dropped);
         self.close_pending(bot_id);
@@ -2238,7 +2283,7 @@ To ask a choice question, end your reply with:
 ```question
 {{"title":"Your question?","options":["First","Second"]}}
 ```
-Current time: {now}."#,admin=server_admin_prompt(bot),sites=crate::sites::listed(),quality=quality_prompt(bot),skills=crate::skills::index(),team=crate::team::prompt(self,bot),name=bot.name,user=self.cfg.user_name,memory=read(self.memory_file(&bot.id)),facts=read(self.user_file()),others=others.join("; "),now=prompt_date(chrono::Local::now()));
+Current time: {now}."#,admin=server_admin_prompt(bot),sites=crate::sites::listed(),quality=quality_prompt(bot),skills=crate::skills::index(),team=crate::team::prompt(self,bot),name=bot.name,user=self.cfg.user_name,memory=crate::memory::for_prompt(&read(self.memory_file(&bot.id))),facts=read(self.user_file()),others=others.join("; "),now=prompt_date(chrono::Local::now()));
         }
         let botctl = self.cfg.bin_dir.join("botctl").display().to_string();
         let screen = if self.screens.is_some() { screen_prompt(&botctl) } else { String::new() };
@@ -2299,6 +2344,9 @@ It is {now}."#,
 
 /// The end of a chat's last message, as plain words for the bot list.
 fn preview(message: &Message) -> String {
+    if message.role == "call" {
+        return message.text.lines().next().unwrap_or("").replace('*', "");
+    }
     let words = message.text.replace(|c: char| "#*_`>[]".contains(c), "");
     let line = adapters::short(&words);
     let card = || message.question.as_ref().map(|q| adapters::str_of(q, "title").to_owned());
@@ -2571,7 +2619,7 @@ fn quality_prompt(bot: &Bot) -> String {
     );
     if !crate::broker::missing_packs_for(profile).is_empty() {
         out.push_str(
-            "\n- You can use every tool ZevBot has. The ones outside your usual work come in packs: call `enable_tools` with the pack and go on. Never tell the owner that you lack a tool, and never leave work undone for it, before you have done that.",
+            "\n- You can use every tool ZevBot has. The ones outside your usual work come in packs: call `enable_tools` with the pack, then run its tools with `use_tool`. Never tell the owner that you lack a tool, and never leave work undone for it, before you have done that.",
         );
     }
     if matches!(profile, crate::broker::BotProfile::Generalist | crate::broker::BotProfile::Video) {

@@ -53,6 +53,15 @@ fn history_budget(model: &str) -> usize {
         model,
     )
 }
+/// A characters-to-tokens guess is off by half for Roman Urdu, code and pictures. Once a session
+/// has really read more than this, the older steps are folded whatever the guess says.
+const SESSION_TOKENS: u64 = 150_000;
+fn measured_budget(budget: usize, size: usize, read_tokens: u64) -> usize {
+    if read_tokens <= SESSION_TOKENS {
+        return budget;
+    }
+    budget.min((size as u64 * SESSION_TOKENS / read_tokens) as usize)
+}
 fn budget_from(fixed: Option<&str>, tokens: Option<&str>, cap: Option<&str>, model: &str) -> usize {
     let number = |v: Option<&str>| v.and_then(|v| v.trim().parse::<usize>().ok());
     if let Some(n) = number(fixed).filter(|n| *n >= 20_000) {
@@ -321,10 +330,11 @@ fn pack_hint(pack: &str) -> &'static str {
 }
 
 /// Deterministic list of domain tool packs not yet fully loaded for `profile`.
-/// Generalist bots already have all workspace packs loaded and do not need `enable_tools`.
+/// Every bot reaches every tool; the lists only decide what is described in each request.
 pub(crate) fn missing_packs_for(profile: BotProfile) -> &'static [&'static str] {
     match profile {
-        BotProfile::Generalist => &[],
+        // They stay one call away: enable_tools shows them and use_tool runs them.
+        BotProfile::Generalist => &["studio", "video", "social", "websites"],
         BotProfile::Video => &["social", "websites", "content"],
         BotProfile::Social => &["video", "websites", "content", "dev"],
         BotProfile::Writer => &["studio", "video", "social", "content", "dev"],
@@ -374,14 +384,35 @@ fn enable_tools_schema(missing: &[&str]) -> Value {
         .collect::<Vec<_>>()
         .join(", ");
     let desc = format!(
-        "Unlock extra tool packs for this run when the owner asks for work outside your default tools. Never say you lack a tool if one of these packs provides it — call enable_tools first. Packs: {summary}."
+        "Show the tools of extra packs, with what each takes, when the work needs something outside the tools listed here; then run them with use_tool. Never say you lack a tool if one of these packs provides it. Open only the pack you need, once. Packs: {summary}."
     );
     function(
         "enable_tools",
         &desc,
-        json!({"packs":{"type":"array","minItems":1,"items":{"type":"string","enum":missing},"description":"One or more pack names to unlock for this run."}}),
+        json!({"packs":{"type":"array","minItems":1,"items":{"type":"string","enum":missing},"description":"The packs to open."}}),
         &["packs"],
     )
+}
+
+fn use_tool_schema() -> Value {
+    function(
+        "use_tool",
+        "Run a tool of an extra pack that enable_tools showed you: its name, and arguments exactly as that tool describes them.",
+        json!({"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":true}}),
+        &["name", "arguments"],
+    )
+}
+
+/// The call inside a use_tool call, when it names a tool of a pack. Checks, permissions and the
+/// activity line then see the real tool.
+fn unwrap_use_tool(listed: &[Value], name: &str, args: &Value) -> Option<(String, Value)> {
+    let inner = args["name"].as_str().filter(|n| name == "use_tool" && *n != "use_tool" && (in_a_pack(n) || listed.iter().any(|t| t["function"]["name"] == **n)))?;
+    let given = match &args["arguments"] {
+        Value::String(s) => serde_json::from_str(s).ok()?,
+        Value::Null => json!({}),
+        other => other.clone(),
+    };
+    given.is_object().then(|| (inner.to_string(), given))
 }
 
 /// Appends the requested domain pack tools to `tool_list` (deduped by tool name).
@@ -446,7 +477,9 @@ pub(crate) fn expand_tools_with_packs(tool_list: &mut Vec<Value>, packs: &[Strin
     res
 }
 
-fn handle_enable_tools(tool_list: &mut Vec<Value>, args: &Value) -> Value {
+/// Shows the tools of a pack in the result. The request's own tool list stays as it is: a changed
+/// list throws the provider's cache away and makes a Claude session start over with everything.
+fn handle_enable_tools(tool_list: &[Value], args: &Value) -> Value {
     let packs: Vec<String> = if let Some(arr) = args["packs"].as_array() {
         arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
     } else if let Some(single) = args["packs"].as_str().or_else(|| args["pack"].as_str()) {
@@ -461,7 +494,13 @@ fn handle_enable_tools(tool_list: &mut Vec<Value>, args: &Value) -> Value {
             "valid_packs": VALID_TOOL_PACKS,
         });
     }
-    expand_tools_with_packs(tool_list, &packs)
+    let mut all = tool_list.to_vec();
+    let mut result = expand_tools_with_packs(&mut all, &packs);
+    if result["ok"] == true {
+        result["tools"] = all[tool_list.len()..].iter().map(|t| t["function"].clone()).collect();
+        result["note"] = json!("Run each with use_tool: name, and arguments as its parameters say.");
+    }
+    result
 }
 
 /// Scoped tool list for `bot`: keeps every tool the bot needs for its role while omitting
@@ -512,23 +551,25 @@ pub(crate) fn tools_for(bot: &Bot) -> Vec<Value> {
     if matches!(profile, BotProfile::Generalist) {
         list.push(crate::projects::tool());
     }
-    if matches!(profile, BotProfile::Generalist | BotProfile::Social) {
+    if matches!(profile, BotProfile::Social) {
         list.push(crate::ads::tool());
         list.extend(crate::ads::phase4_tools());
     }
-    if matches!(profile, BotProfile::Generalist | BotProfile::Video | BotProfile::Social) {
+    if matches!(profile, BotProfile::Video | BotProfile::Social) {
         list.extend(crate::studio::tools());
     }
-    if matches!(profile, BotProfile::Generalist | BotProfile::Video) {
+    if matches!(profile, BotProfile::Video) {
         list.extend(crate::voice::tools());
         list.extend(crate::video_qa::tools());
         list.extend(crate::video_pipeline::tools());
     }
-    if matches!(profile, BotProfile::Generalist | BotProfile::Social) {
+    if matches!(profile, BotProfile::Social) {
         list.extend(crate::planner::phase2_tools());
     }
-    if matches!(profile, BotProfile::Generalist | BotProfile::Writer | BotProfile::Websites) {
+    if matches!(profile, BotProfile::Writer | BotProfile::Websites) {
         list.extend(crate::websites::tools());
+    }
+    if matches!(profile, BotProfile::Generalist | BotProfile::Writer | BotProfile::Websites) {
         list.push(crate::article_planner::tool());
     }
     list.push(function(
@@ -543,6 +584,7 @@ pub(crate) fn tools_for(bot: &Bot) -> Vec<Value> {
     let missing_packs = missing_packs_for(profile);
     if !missing_packs.is_empty() {
         list.push(enable_tools_schema(missing_packs));
+        list.push(use_tool_schema());
     }
     if bot_has_server_admin(bot) {
         list.push(function(
@@ -858,8 +900,8 @@ fn base_tools() -> Vec<Value> {
         ),
         function(
             "memory",
-            "Read or update this bot's durable memory (room for 100000 bytes). To save something new use add: it goes to the end and nothing else changes. To correct one passage use old (copied exactly) and new. text replaces the whole memory: only when the owner themselves asked for a clean-up. Without these it reads. Never shorten, merge or drop old memory on your own; what the owner taught you stays word for word. Never store passwords or keys. Existing conversation history is provided separately. With bot (a teammate's name or id) it reads that teammate's memory instead: their job, rules and work log. Only they can change it.",
-            json!({"add":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"text":{"type":"string"},"bot":{"type":"string"}}),
+            "Read or update this bot's durable memory (room for 100000 bytes). To save something new use add: it goes to the end and nothing else changes. To correct one passage use old (copied exactly) and new. text replaces the whole memory: only when the owner themselves asked for a clean-up. When your prompt shows only the opening of a part, open it: parts (numbers) or find (words that all stand in it). Without any of these it reads all of it. Never shorten, merge or drop old memory on your own; what the owner taught you stays word for word. Never store passwords or keys. Existing conversation history is provided separately. With bot (a teammate's name or id) it reads that teammate's memory instead: their job, rules and work log. Only they can change it.",
+            json!({"parts":{"type":"array","items":{"type":"integer"}},"find":{"type":"string"},"add":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"text":{"type":"string"},"bot":{"type":"string"}}),
             &[],
         ),
         function(
@@ -920,6 +962,17 @@ fn conversation_message(m: &Message) -> Option<Value> {
     // ZevBot's own note to continue after a usage limit; it only starts that one run.
     if m.role == "resume" {
         return None;
+    }
+    if m.role == "call" {
+        // The summary is enough to go on with; the whole conversation is there for the owner.
+        let (summary, whole) = crate::voice_call::parts(&m.text);
+        let mut summary = summary.trim().to_string();
+        if !summary.contains('\n') {
+            // Not summarised (yet): how it ended says more than nothing.
+            let n = whole.chars().count();
+            summary.push_str(&format!("\nThe end of the call, word for word:\n{}", whole.chars().skip(n.saturating_sub(3000)).collect::<String>()));
+        }
+        return Some(json!({"role":"user","content":format!("(Summary of a voice call between the owner and you)\n{summary}")}));
     }
     if m.role == "agent" {
         let title = m.question.as_ref().and_then(|q| q["title"].as_str()).unwrap_or("a task");
@@ -1521,9 +1574,12 @@ pub async fn run(
     let mut route = crate::ai::Route::new(model);
     // A sub-agent's run (ADR 0049): the same loop on its own, answering in the chat itself.
     let lane = crate::agents::lane();
-    let mut system = main_system(&app, bot);
+    let mut system = steady_system(&app, bot);
     if let Some(id) = &lane {
-        system = format!("{system}\n\n{}", worker_note(id));
+        system = format!("{system}\n\n{}", worker_note());
+        if route.active().starts_with("claude/") || route.active().starts_with("antigravity/") {
+            system = crate::adapters::claude_session::marked(&system, id);
+        }
         crate::agents::set_system(id, &system);
     }
     let session = SubSession::new(lane.is_some(), &system);
@@ -1544,6 +1600,9 @@ pub async fn run(
     }
     history.push(owner_message(&app, &bot.id, prompt));
     if let Some(note) = browser_note(&app, &bot.id).await {
+        context::note(&mut history, &note);
+    }
+    if let Some(note) = live_note(&app, bot) {
         context::note(&mut history, &note);
     }
     // Steps after this index may be folded into a rolling summary.
@@ -1598,6 +1657,8 @@ pub async fn run(
             let sampling = work_sampling();
             // Raised after a reply is cut off at the output cap, so the next one has room.
             let mut out_cap = sampling.max_tokens;
+            // Tokens the model really read in the last round, when its session tells.
+            let mut read_tokens = 0u64;
             let mut cut_offs = 0usize;
             let mut ceiling_cut_offs = 0usize;
             let mut recover_output = false;
@@ -1609,7 +1670,7 @@ pub async fn run(
             // (id, label, command)
             let mut jobs: Vec<(String, String, String)> = Vec::new();
             let mut host_wait_noted = false;
-            let mut tool_list = tools_for(bot);
+            let tool_list = tools_for(bot);
             if alone {
                 crate::hostjobs::forget_bot(&bot.id);
             }
@@ -1665,6 +1726,7 @@ pub async fn run(
                     }
                 }
                 round += 1;
+                let budget = measured_budget(budget, history_size(&history), read_tokens);
                 let fold = Fold { work_start, protected: protected.clone(), budget, plan: plan.as_ref().and_then(|m| m.question.as_ref()) };
                 if fit_context(&app, bot, &mut route, &mut history, &fold, &mut facts).await {
                     momentum.after_summary();
@@ -1733,6 +1795,7 @@ pub async fn run(
                     }
                     Err(e) => return Err(e),
                 };
+                read_tokens = response["_zev_context"].as_u64().unwrap_or(0);
                 let text = response["content"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -1819,6 +1882,7 @@ pub async fn run(
                     o.remove("_zev_finish");
                     o.remove("_zev_first_ms");
                     o.remove("_zev_cached");
+                    o.remove("_zev_context");
                     o.remove("_zev_repaired");
                 }
                 history.push(response);
@@ -1854,6 +1918,10 @@ pub async fn run(
                         .map_err(|_| "Invalid model tool arguments")?;
                     if crate::dsml::repair_arguments(&mut args) {
                         trace(&app, &bot.id, "nudge", "{}", &format!("Repaired tool-call markup in the arguments of {name}"), None);
+                    }
+                    let mut name = name;
+                    if let Some((inner, given)) = unwrap_use_tool(&tool_list, &name, &args) {
+                        (name, args) = (inner, given);
                     }
                     if name == "edit" {
                         crate::edit::normalize(&mut args);
@@ -1934,7 +2002,7 @@ pub async fn run(
                     } else if name == "update" {
                         post_update(&mut updates, args, &mut emit)
                     } else if name == "enable_tools" {
-                        handle_enable_tools(&mut tool_list, args)
+                        handle_enable_tools(&tool_list, args)
                     } else if name == "knowledge"
                         && let Some(skill) = args["name"].as_str().filter(|n| facts.has_skill(n) && !loaded_before_summary.contains(*n))
                     {
@@ -2599,7 +2667,7 @@ async fn captured_input(
         Ok(format!("Exit: {}\n{}", status.code().unwrap_or(-1), cap_head_tail(&combined, SHELL_OUTPUT_MAX_CHARS)))
     }).await.map_err(|_|"Action timed out. Its external outcome may be unknown; check before repeating a write.")?
 }
-const SHELL_OUTPUT_MAX_CHARS: usize = 24_000;
+const SHELL_OUTPUT_MAX_CHARS: usize = 16_000;
 const KNOWLEDGE_MAX_CHARS: usize = 40_000;
 const CHAT_HISTORY_MAX_CHARS: usize = 16_000;
 
@@ -2610,11 +2678,11 @@ fn cap_head_tail(text: &str, max_chars: usize) -> String {
         return text.to_string();
     }
     let head_len = (max_chars * 60 / 100).max(1);
-    let tail_len = max_chars.saturating_sub(head_len + 64);
+    let tail_len = max_chars.saturating_sub(head_len + 130);
     let omitted = total.saturating_sub(head_len + tail_len);
     let head: String = text.chars().take(head_len).collect();
     let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
-    format!("{head}\n... [truncated {omitted} chars] ...\n{tail}")
+    format!("{head}\n... [truncated {omitted} chars: ask for the exact lines you need, or write long output to a file and search it] ...\n{tail}")
 }
 
 /// Caps the total serialized `chat_history` response at `CHAT_HISTORY_MAX_CHARS` (16,000)
@@ -3895,7 +3963,7 @@ async fn helper_loop(app: &AppState, bot: &Bot, model: String, question: String,
         let finish = reply["_zev_finish"].as_str().unwrap_or("").to_string();
         let mut reply = reply;
         if let Some(o) = reply.as_object_mut() {
-            for key in ["_zev_finish", "_zev_first_ms", "_zev_cached", "_zev_repaired"] {
+            for key in ["_zev_finish", "_zev_first_ms", "_zev_cached", "_zev_context", "_zev_repaired"] {
                 o.remove(key);
             }
         }
@@ -3947,8 +4015,8 @@ async fn helper_loop(app: &AppState, bot: &Bot, model: String, question: String,
 // The bot's own voice, and the sub-agents that do its work (ADR 0049).
 
 /// Added to the system prompt of a sub-agent. The id keeps its model session its own.
-fn worker_note(id: &str) -> String {
-    format!("SUB-AGENT {id}: The owner talks to the front of you in this chat; you are the same bot, working in the background on the one task given in the last message. You have all of your tools, sign-ins, memory and the chat above. Do that task completely and verify it; leave the owner's other requests alone, each has a sub-agent of its own. When the owner asked to finish this job, keep going without asking what next, how it looks, or whether to finalize. Do not re-ask a question already answered in the chat. Put every call that does not wait for another's result (reads, searches, views, checks) in ONE response instead of one call per response: each response sends this whole context again. They were already told that you started, so skip the acknowledgement. If the task is to hand something to a teammate, use ask_bot and end with one short line; the reply comes back to you by itself. Your final reply goes straight to the owner as a chat message: write it to them, the result first, as the message rhythm says, and never mention sub-agents, briefs or ids. Other work of yours may run at the same time in the same computer and folders: do not stop servers or jobs you did not start, and do not delete or overwrite what you did not make.")
+fn worker_note() -> &'static str {
+    "SUB-AGENT: The owner talks to the front of you in this chat; you are the same bot, working in the background on the one task given in the last message. You have all of your tools, sign-ins, memory and the chat above. Do that task completely and verify it; leave the owner's other requests alone, each has a sub-agent of its own. When the owner asked to finish this job, keep going without asking what next, how it looks, or whether to finalize. Do not re-ask a question already answered in the chat. Put every call that does not wait for another's result (reads, searches, views, checks) in ONE response instead of one call per response: each response sends this whole context again. They were already told that you started, so skip the acknowledgement. If the task is to hand something to a teammate, use ask_bot and end with one short line; the reply comes back to you by itself. Your final reply goes straight to the owner as a chat message: write it to them, the result first, as the message rhythm says, and never mention sub-agents, briefs or ids. Other work of yours may run at the same time in the same computer and folders: do not stop servers or jobs you did not start, and do not delete or overwrite what you did not make."
 }
 
 /// A sub-agent's first message: the owner's own words, then the piece of it that is its task.
@@ -3968,7 +4036,7 @@ pub fn job_prompt(app: &AppState, bot: &Bot, msg: &Message, id: &str, title: &st
 const TALK_NOTE: &str = "YOU ARE TALKING TO THE OWNER NOW. In this conversation you never do work yourself: every piece of work, small or large, runs in a sub-agent, so you are always free for their next message. A sub-agent is you: same model, tools, browser, sign-ins, files, memory and this chat, and it sends its result into the chat itself, at once. You decide, tell them in a few natural words, and end.
 - They ask for something to be done, checked, looked up, made or changed: call task start and, in the same reply, write one short natural line that says what you are starting. Several independent requests in one message: start one sub-agent for each, in the same reply; they run side by side. Parts that depend on each other are one task. brief: what this one must do and what done looks like, with every detail from the chat it needs; it also sees their exact message.
 - Their message is about work that is running (a correction, an addition, an answer it waits for, \"then also deploy it\"): call task steer with that id and their instruction. Do not start a second one for the same thing.
-- They ask how it is going, or anything the chat and the live state below answer: answer from them in plain words, naming each running task and where it is. Never invent progress. If answering needs a look at a site, file, account or data, start a sub-agent for it.
+- They ask how it is going, or anything the chat and the live state below answer: answer from them in plain words, naming each running task and where it is. Never invent progress. What is true now is only the live state that comes with this message: an older message, memory entry or report that says something is running, waiting, left or finished is history, even your own. If the live state does not settle it, start a sub-agent that looks at the files, jobs or the teammate's chat, and say that you are checking. Answer their newest message, never an earlier one again. If answering needs a look at a site, file, account or data, start a sub-agent for it.
 - They want one task stopped or cancelled: task stop with its id.
 - Small talk, opinions, planning, a question you can answer from what you know: just answer. Ask one short question only when a wrong guess would be costly. When they asked you to finish the work, do not ask what next or how it looks. Several independent requests run side by side; one video render does not hold the others.
 - Memory, routines and a login they want saved are the only things you handle here with their tools.
@@ -4064,14 +4132,30 @@ impl Drop for TalkSession {
     }
 }
 
+/// The system prompt without what changes from minute to minute (teammates' state, handed-out
+/// work). It stays the same from run to run, so the provider's cache serves it and a run does not
+/// pay for all of it again. `live_note` brings the rest with the message.
+fn steady_system(app: &AppState, bot: &Bot) -> String {
+    let system = crate::team::without_state(&main_system(app, bot));
+    let handed = crate::delegation::prompt_lines(app, &bot.id);
+    if handed.is_empty() { system } else { system.replacen(&handed, "", 1) }
+}
+
+fn live_note(app: &AppState, bot: &Bot) -> Option<String> {
+    let mates = crate::team::states(app, &bot.id);
+    let handed = crate::delegation::prompt_lines(app, &bot.id);
+    let mut out = String::new();
+    if !mates.is_empty() {
+        out = format!("[Your teammates right now, from the runtime] {mates}");
+    }
+    out.push_str(&handed);
+    (!out.trim().is_empty()).then(|| out.trim().to_string())
+}
+
 /// The conversation's system prompt and the memory in it. What changes from minute to minute
 /// (teammates' state, handed-out work) is left out: it comes with each message instead.
 fn talk_system(app: &AppState, bot: &Bot) -> (String, String) {
-    let mut system = crate::team::without_state(&main_system(app, bot));
-    let handed = crate::delegation::prompt_lines(app, &bot.id);
-    if !handed.is_empty() {
-        system = system.replacen(&handed, "", 1);
-    }
+    let system = steady_system(app, bot);
     let memory = std::fs::read_to_string(app.memory_file(&bot.id)).unwrap_or_default().trim().to_string();
     (format!("{system}\n\n{TALK_NOTE}"), memory)
 }
@@ -4153,7 +4237,7 @@ fn talk_context(app: &AppState, bot: &Bot, talk: &mut Talk, memory: &str, added:
         let new = memory.strip_prefix(talk.known.as_str()).filter(|_| !talk.known.is_empty()).map(str::trim);
         out.push_str(&match new {
             Some(new) => format!("\n[Added at the end of your memory since this conversation began]\n<memory>{new}</memory>"),
-            None => format!("\n[Your memory changed since this conversation began. It now reads]\n<memory>{memory}</memory>"),
+            None => format!("\n[Your memory changed since this conversation began. It now reads]\n<memory>{}</memory>", crate::memory::for_prompt(memory)),
         });
         talk.known = memory.to_string();
     }
@@ -4223,7 +4307,7 @@ async fn talk_loop(app: &AppState, bot: &Bot, msg: &Message, talk: &mut Talk, me
         let cut = cut_off(reply["_zev_finish"].as_str().unwrap_or(""));
         let more = reply["_zev_more"] == true;
         if let Some(o) = reply.as_object_mut() {
-            for key in ["_zev_finish", "_zev_first_ms", "_zev_cached", "_zev_repaired", "_zev_more"] {
+            for key in ["_zev_finish", "_zev_first_ms", "_zev_cached", "_zev_context", "_zev_repaired", "_zev_more"] {
                 o.remove(key);
             }
         }
@@ -5407,7 +5491,7 @@ pub fn call_tool_catalog(bot: &Bot) -> Vec<Value> {
     for item in list {
         let name = item["function"]["name"].as_str().unwrap_or("");
         if name.is_empty()
-            || matches!(name, "plan" | "update" | "enable_tools" | "investigate")
+            || matches!(name, "plan" | "update" | "enable_tools" | "use_tool" | "investigate")
             || !seen.insert(name.to_string())
         {
             continue;
@@ -7345,7 +7429,10 @@ mod browser_debug_tests {
         let wri_n = names(&writer);
         let job_n = names(&job);
 
-        assert_eq!(zev_n.len(), full_tools.len(), "primary bot keeps full toolset");
+        assert!(zev_n.len() < full_tools.len() && zev_n.iter().any(|n| n == "use_tool"), "the primary bot opens the large packs when it needs them");
+        for core in ["shell", "browser", "ask_bot", "memory", "planner", "content", "knowledge"] {
+            assert!(zev_n.iter().any(|n| n == core) || missing_packs_for(BotProfile::Generalist).iter().any(|p| pack_tools(p).unwrap().iter().any(|t| t["function"]["name"] == core)), "{core}");
+        }
         assert!(vid_n.iter().any(|n| n == "video_assemble"), "Video Editor keeps video tools");
         assert!(!vid_n.iter().any(|n| n.starts_with("websites_")), "Video Editor drops websites tools");
 
@@ -7441,13 +7528,14 @@ mod browser_debug_tests {
     #[test]
     fn every_kind_of_bot_can_reach_every_tool() {
         let full = tools();
-        for profile in [BotProfile::Video, BotProfile::Social, BotProfile::Writer, BotProfile::Jobs, BotProfile::Websites, BotProfile::Dev] {
+        for profile in [BotProfile::Generalist, BotProfile::Video, BotProfile::Social, BotProfile::Writer, BotProfile::Jobs, BotProfile::Websites, BotProfile::Dev] {
             let name = match profile {
                 BotProfile::Video => "Video Editor",
                 BotProfile::Social => "Social Manager",
                 BotProfile::Writer => "Writer",
                 BotProfile::Jobs => "Job Bot",
                 BotProfile::Websites => "SEO",
+                BotProfile::Generalist => "Designer",
                 _ => "Coder",
             };
             let dir = std::env::temp_dir().join(format!("zev-reach-{}", crate::short_id()));
@@ -7483,7 +7571,21 @@ mod browser_debug_tests {
     }
 
     #[test]
-    fn enable_tools_present_only_on_non_generalist_bots() {
+    fn a_pack_tool_runs_through_use_tool_and_a_long_context_is_folded() {
+        let listed = vec![json!({"function":{"name":"shell"}})];
+        let real = unwrap_use_tool(&listed, "use_tool", &json!({"name":"video_assemble","arguments":{"a":1}})).unwrap();
+        assert_eq!(real, ("video_assemble".to_string(), json!({"a":1})));
+        assert_eq!(unwrap_use_tool(&listed, "use_tool", &json!({"name":"shell","arguments":"{\"command\":\"ls\"}"})).unwrap().1["command"], "ls");
+        for bad in ["server_shell", "use_tool", "nothing_like_it"] {
+            assert!(unwrap_use_tool(&listed, "use_tool", &json!({"name":bad,"arguments":{}})).is_none(), "{bad}");
+        }
+        assert!(unwrap_use_tool(&listed, "shell", &json!({"name":"video_assemble"})).is_none());
+        assert_eq!(measured_budget(490_000, 300_000, 100_000), 490_000);
+        assert_eq!(measured_budget(490_000, 300_000, 300_000), 150_000);
+    }
+
+    #[test]
+    fn every_bot_is_offered_the_packs_it_does_not_carry() {
         let dir = std::env::temp_dir().join(format!("zev-enable-tools-{}", crate::short_id()));
         let app = crate::ai::tests::app(&dir);
         let zev = app.db.create_bot("Zev", "#111111", "orb", "pi", None, true);
@@ -7498,9 +7600,8 @@ mod browser_debug_tests {
                 .find(|t| t["function"]["name"] == "enable_tools")
         };
 
-        assert!(find_enable(&zev).is_none(), "Generalist Zev already has all packs");
-
         for (label, b, expected) in [
+            ("Zev", &zev, vec!["studio", "video", "social", "websites"]),
             ("Video Editor", &video, vec!["social", "websites", "content"]),
             ("Social Manager", &social, vec!["video", "websites", "content", "dev"]),
             ("Writer", &writer, vec!["studio", "video", "social", "content", "dev"]),

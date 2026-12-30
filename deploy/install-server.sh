@@ -133,6 +133,8 @@ RestartSec=3
 UMask=0077
 NoNewPrivileges=true
 TasksMax=4096
+Delegate=yes
+OOMPolicy=continue
 TimeoutStopSec=70
 
 [Install]

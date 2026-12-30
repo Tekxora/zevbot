@@ -145,6 +145,11 @@ String senderName(Store s, Json m) {
 /// The centered tag for another Bot's message: "Message from Writer · 9:07 AM".
 String peerLabel(Store s, Json m) {
   final at = m['at'] is num ? DateFormat.jm().format(DateTime.fromMillisecondsSinceEpoch((m['at'] as num).toInt())) : '';
+  // The first line of a call's message names it: "Voice call, 5 min".
+  if (m['role'] == 'call') {
+    final title = '${m['text'] ?? ''}'.split('\n').first.replaceAll('*', '').trim();
+    return '${title.isEmpty ? 'Voice call' : title}${at.isEmpty ? '' : ' · $at'}';
+  }
   if (m['role'] == 'agent') {
     final q = m['question'] is Map ? m['question'] as Map : const {};
     const end = {'failed': 'stopped with a problem', 'stopped': 'was stopped'};
@@ -1460,7 +1465,7 @@ class _ChatScreenState extends State<ChatScreen> {
         continue;
       }
       // Another Bot's message is a small centered tag, like the time lines; a tap opens it.
-      if (role == 'peer' || role == 'peer_reply' || role == 'reply' || role == 'agent') {
+      if (role == 'peer' || role == 'peer_reply' || role == 'reply' || role == 'agent' || role == 'call') {
         final from = s.bot(m['fromBot'] as String?);
         final label = peerLabel(s, m);
         rows.add((
@@ -1487,6 +1492,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (role == 'call') ...[ZIcon(ZIcons.phone, size: 13, color: Z.textDim), const SizedBox(width: 6)],
                         Flexible(
                           child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: Z.t(12.5, color: Z.textDim)),
                         ),
@@ -2594,7 +2600,7 @@ class _MessageSheetState extends State<_MessageSheet> {
     if (msg == null) return const SizedBox();
     final role = msg['role'];
     final from = role == 'user' ? null : s.bot((msg['fromBot'] ?? msg['botId']) as String?);
-    final kind = role == 'peer' ? 'Message' : role == 'reply' || role == 'peer_reply' ? 'Reply' : role == 'agent' ? 'Sub-agent report' : '';
+    final kind = role == 'peer' ? 'Message' : role == 'reply' || role == 'peer_reply' ? 'Reply' : role == 'agent' ? 'Sub-agent report' : role == 'call' ? 'Voice call' : '';
     final text = wordsOf(msg);
     final (body, _) = splitAttachments(text);
     final pinned = msg['pinned'] == true;
@@ -2657,7 +2663,7 @@ class _MessageSheetState extends State<_MessageSheet> {
                   ),
                   const SizedBox(height: 12),
                   ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: mq.size.height * .5),
+                    constraints: BoxConstraints(maxHeight: mq.size.height * (role == 'call' ? .64 : .5)),
                     child: SingleChildScrollView(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3220,10 +3226,10 @@ class _TaskCard extends StatelessWidget {
   final num? at;
   final VoidCallback? onTap;
 
-  static const _labels = {'queued': 'Waiting', 'running': 'Working', 'done': 'Done', 'failed': 'Could not finish', 'stopped': 'Stopped'};
+  static const _labels = {'queued': 'Waiting', 'paused': 'Paused', 'running': 'Working', 'done': 'Done', 'failed': 'Could not finish', 'stopped': 'Stopped'};
 
   Color get _tone => switch (status) {
-    'running' || 'queued' => Z.blueDot,
+    'running' || 'queued' || 'paused' => Z.blueDot,
     'done' => const Color(0xFF5BC489),
     'failed' => Z.danger,
     _ => Z.textFaint,
@@ -3233,8 +3239,10 @@ class _TaskCard extends StatelessWidget {
   Widget build(BuildContext context) {
     Theme.of(context);
     final name = '${to?['name'] ?? 'A teammate'}';
-    final open = status == 'queued' || status == 'running';
-    final now = open
+    final open = status == 'queued' || status == 'running' || status == 'paused';
+    final now = status == 'paused'
+        ? 'Waits for the AI limit, then goes on by itself'
+        : open
         ? (activity.trim().isNotEmpty ? activity.trim().split('\n').first : (status == 'queued' ? 'Waiting for $name to start' : '$name is on it'))
         : (status == 'stopped' ? 'Stopped before it finished' : summary);
     final time = at == null ? '' : DateFormat.jm().format(DateTime.fromMillisecondsSinceEpoch(at!.toInt()));
@@ -3255,7 +3263,7 @@ class _TaskCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                if (to != null) ...[BotAvatar(id: '${to!['id']}', color: '${to!['color']}', shape: to!['shape'] as String?, working: open, size: 24, lift: 0), const SizedBox(width: 8)],
+                if (to != null) ...[BotAvatar(id: '${to!['id']}', color: '${to!['color']}', shape: to!['shape'] as String?, working: open && status != 'paused', size: 24, lift: 0), const SizedBox(width: 8)],
                 Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Z.t(14.5, weight: FontWeight.w500))),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

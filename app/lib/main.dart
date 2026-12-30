@@ -377,7 +377,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver, TickerProvider
       return;
     }
     // Talk between Bots is only a tag in their chats; the Bot the owner asked tells him.
-    if (const {'peer', 'peer_reply', 'reply'}.contains(m['role'])) return;
+    if (const {'peer', 'peer_reply', 'reply', 'call'}.contains(m['role'])) return;
     final id = '${m['id']}';
     if (!_notified.add(id)) return;
     if (_seen(bot, id)) return;

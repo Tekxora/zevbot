@@ -770,7 +770,7 @@ pub fn is_excluded_component(name: &str) -> bool {
 
 /// Detects numbered image frame sequences (e.g. `frame_0001.png`, `00042.jpg`, `shot-0120.webp`)
 /// inside `work/` so render intermediates are never individually offloaded or evicted.
-fn is_frame_sequence_image(rel: &str) -> bool {
+pub fn is_frame_sequence_image(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     let in_work = parts.iter().any(|p| p.eq_ignore_ascii_case("work"));
     if !in_work {

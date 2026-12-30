@@ -56,7 +56,12 @@ pub async fn execute_env(
     if !env.is_empty() {
         request["env"] = serde_json::json!(env.iter().cloned().collect::<std::collections::BTreeMap<_, _>>());
     }
-    Ok(send(app, bot, request, seconds).await?.0)
+    let killed = crate::cgroups::kills(bot);
+    let mut reply = send(app, bot, request, seconds).await?.0;
+    if crate::cgroups::kills(bot) > killed {
+        reply["memory"] = serde_json::json!("The system ended a process of your computer because it used too much memory. Do the work in smaller parts (fewer workers, lower resolution at once, one render at a time), or on a Colab GPU. Do not run the same command again unchanged.");
+    }
+    Ok(reply)
 }
 
 /// Lets the trusted browser reach a port of the Bot's computer (a dev or production server).
@@ -252,6 +257,7 @@ async fn start(app: &AppState, bot: &str) -> Result<Sandbox, String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    crate::cgroups::confine(&mut c, bot);
     let child = c
         .spawn()
         .map_err(|_| "Cannot start isolated development computer")?;

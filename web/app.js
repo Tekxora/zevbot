@@ -162,7 +162,7 @@ let filter = "";
 let sections = [];
 // Work one bot handed to another (ZevBot to a teammate, mostly), newest first. See ADR 0027.
 let delegations = [];
-const OPEN = new Set(["queued", "running"]);
+const OPEN = new Set(["queued", "paused", "running"]);
 const openWork = () => delegations.filter((d) => OPEN.has(d.status));
 function upsertDelegation(d) {
   const i = delegations.findIndex((x) => x.id === d.id);
@@ -589,10 +589,15 @@ $("lightbox").addEventListener("keydown", (event) => {
 }
 
 const PIN_ICON = '<svg class="pin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8"/></svg>';
+const CALL_ICON = '<svg class="pin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>';
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const senderName = (m) => m.role === "user" ? (me.name || "You") : m.fromBot && m.role !== "peer_reply" ? (bot(m.fromBot)?.name || "another Bot") : (bot(m.botId)?.name || "Bot");
 const AGENT_END = { done: "finished", failed: "stopped with a problem", stopped: "was stopped" };
-const peerLabel = (m) => m.role === "agent"
+// The first line of a call's message names it: "Voice call, 5 min".
+const callTitle = (m) => (m.text || "").split("\n")[0].replace(/\*/g, "") || "Voice call";
+const peerLabel = (m) => m.role === "call"
+  ? `${callTitle(m)} · ${clock(m.at)}`
+  : m.role === "agent"
   ? `Sub-agent ${AGENT_END[m.question?.status] || "finished"}: ${m.question?.title || "task"} · ${clock(m.at)}`
   : m.role === "peer_reply"
   ? `Reply to ${bot(m.fromBot)?.name || "another Bot"} · ${clock(m.at)}`
@@ -629,10 +634,10 @@ function renderMessage(m, prev) {
   if (m.role === "routine") return "";
   // Another Bot's message is a small tag, like the time separators; tapping it opens it.
   // A sub-agent's report is a tag too: the bot itself tells the owner what came of it.
-  if (m.role === "peer" || m.role === "peer_reply" || m.role === "reply" || m.role === "agent") {
+  if (m.role === "peer" || m.role === "peer_reply" || m.role === "reply" || m.role === "agent" || m.role === "call") {
     // No bot icon on it: replies carry no bot icon or name of their own.
     return out + `<div class="msg-row peer-row"><button type="button" class="peer-tag${m.pinned ? " pinned" : ""}" data-peer="${m.id}">
-      <span>${esc(peerLabel(m))}</span>${m.pinned ? PIN_ICON : ""}</button></div>`;
+      ${m.role === "call" ? CALL_ICON : ""}<span>${esc(peerLabel(m))}</span>${m.pinned ? PIN_ICON : ""}</button></div>`;
   }
   if (m.role === "task") return out + taskCard(m);
   if (m.role === "user") return out + `<div class="msg-row user" data-msg="${m.id}"><div class="bubble${m.pinned ? " pinned" : ""}">${renderUserText(m.text)}${reactionChip(m)}</div>${messageActions()}</div>`;
@@ -675,7 +680,7 @@ function renderMessage(m, prev) {
 }
 
 // Work a bot handed to a teammate: one card that follows the task to its end, in place.
-const TASK_LABEL = { queued: "Queued", running: "Working", done: "Done", failed: "Failed", stopped: "Stopped" };
+const TASK_LABEL = { queued: "Queued", paused: "Paused", running: "Working", done: "Done", failed: "Failed", stopped: "Stopped" };
 function taskLine(d, to) {
   if (d.status === "running" && d.waitingForOwner) return `Waiting for you: ${d.waitingForOwner}`;
   if (d.status === "running") return (to?.working && workLabel(to)) || shortLabel(d.activity) || "Started";
@@ -726,7 +731,7 @@ function renderWork() {
       ${to ? botAvatar(to, 32) : ""}<span class="work-text"><b>${esc(name)}</b><span class="work-task">${esc(text)}</span></span><span class="work-state">${note}</span></button></li>`;
   const open = openWork().map((d) => {
     const to = bot(d.toBot), asks = d.status === "running" && d.waitingForOwner;
-    return row({ to, name: d.toName, text: asks ? "Needs your answer" : d.task, state: asks ? "asks" : d.status, note: d.status === "queued" ? "Next" : mins(d.at) });
+    return row({ to, name: d.toName, text: asks ? "Needs your answer" : d.task, state: asks ? "asks" : d.status, note: d.status === "queued" ? "Next" : d.status === "paused" ? "Paused" : mins(d.at) });
   });
   const own = bots.filter((b) => !b.primary && b.working && !targets.has(b.id))
     .map((b) => row({ to: b, name: b.name, text: workLabel(b), state: "running", note: "" }));
@@ -3421,7 +3426,7 @@ function openMsgSheet(m) {
   const from = m.role === "user" ? null : bot((m.role !== "peer_reply" && m.fromBot) || m.botId);
   $("msg-sheet-avatar").innerHTML = from ? avatar(from.color, from.shape, 38) : `<span class="me-avatar">${meAvatar()}</span>`;
   $("msg-sheet-title").textContent = senderName(m);
-  $("msg-sheet-kind").textContent = m.role === "peer" ? "Message" : m.role === "peer_reply" ? `Reply to ${bot(m.fromBot)?.name || "another Bot"}` : m.role === "reply" ? "Reply" : m.role === "agent" ? "Sub-agent report" : "";
+  $("msg-sheet-kind").textContent = m.role === "peer" ? "Message" : m.role === "peer_reply" ? `Reply to ${bot(m.fromBot)?.name || "another Bot"}` : m.role === "reply" ? "Reply" : m.role === "agent" ? "Sub-agent report" : m.role === "call" ? "Voice call" : "";
   $("msg-sheet-time").textContent = when(m.at);
   $("msg-sheet-body").innerHTML = messageBody(m);
   $("msg-sheet-body").scrollTop = 0;

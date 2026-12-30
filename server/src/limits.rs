@@ -17,6 +17,9 @@ const KEEP: usize = 5;
 pub struct Pause {
     /// The unfinished requests, oldest first.
     messages: Vec<i64>,
+    /// Work for a teammate that stopped here: it starts again, and its answer goes out then.
+    #[serde(default)]
+    peers: Vec<i64>,
     /// Unix seconds to look again.
     at: u64,
     /// Whether the account itself named that time.
@@ -49,6 +52,41 @@ fn change<T>(app: &App, f: impl FnOnce(&mut BTreeMap<String, Pause>) -> T) -> T 
 /// A model call of this bot was refused because of the limit.
 pub fn hit(bot: &str, model: &str, resets_at: Option<u64>) {
     hits().lock().unwrap().insert(bot.into(), (model.into(), resets_at));
+}
+
+/// Whether the current run was refused because of the limit: what it said before that is no answer.
+pub fn was_hit(bot: &str) -> bool {
+    hits().lock().unwrap().contains_key(bot)
+}
+
+/// Whether this work for a teammate waits for the limit.
+pub fn holds(app: &App, bot: &str, message: i64) -> bool {
+    load(app).get(bot).is_some_and(|p| p.peers.contains(&message))
+}
+
+/// Work for teammates that waits here, when the owner stops the bot.
+pub fn held(app: &App, bot: &str) -> Vec<Message> {
+    load(app).get(bot).map(|p| p.peers.iter().filter_map(|m| app.db.message(*m)).collect()).unwrap_or_default()
+}
+
+/// More teammates' answers that the stopped run was reading.
+pub fn also(app: &App, bot: &str, with: i64, more: &[i64]) -> bool {
+    change(app, |all| match all.get_mut(bot).filter(|p| p.messages.contains(&with)) {
+        Some(p) => {
+            p.messages.extend(more.iter().filter(|m| **m != with));
+            true
+        }
+        None => false,
+    })
+}
+
+/// Messages whose work begins a second time after a limit.
+fn begun() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static AGAIN: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    AGAIN.get_or_init(Default::default)
+}
+pub fn begins_again(message: i64) -> bool {
+    begun().lock().unwrap().remove(&message)
 }
 
 pub fn fresh(bot: &str) {
@@ -92,14 +130,18 @@ fn paused_text(model: &str, wait: Option<u64>, en: bool) -> String {
 pub fn pause(app: &App, bot: &str, msg: &Message, now: u64) -> bool {
     let Some((model, resets_at)) = hits().lock().unwrap().get(bot).cloned() else { return false };
     let resets_at = resets_at.filter(|t| *t > now && *t < now + 14 * 86_400);
+    let for_mate = app.answers_to(msg).is_some();
     let mut told = false;
     let already = change(app, |all| {
         let already = all.contains_key(bot);
-        told = all.get(bot).is_some_and(|p| p.messages.contains(&msg.id));
-        let p = all.entry(bot.into()).or_insert(Pause { messages: vec![], at: 0, known: false, tries: 0 });
-        // Another bot waits for its own answer now; nothing to continue for it later. A "resume"
-        // that hit the limit again keeps the requests it was resuming.
-        if !matches!(msg.role.as_str(), "peer" | "resume") && !p.messages.contains(&msg.id) {
+        told = all.get(bot).is_some_and(|p| p.messages.contains(&msg.id) || p.peers.contains(&msg.id));
+        let p = all.entry(bot.into()).or_insert(Pause { messages: vec![], peers: vec![], at: 0, known: false, tries: 0 });
+        // A "resume" that hit the limit again keeps the requests it was resuming.
+        if for_mate {
+            if !p.peers.contains(&msg.id) {
+                p.peers.push(msg.id);
+            }
+        } else if msg.role != "resume" && !p.messages.contains(&msg.id) {
             p.messages.push(msg.id);
             let extra = p.messages.len().saturating_sub(KEEP);
             p.messages.drain(..extra);
@@ -108,7 +150,7 @@ pub fn pause(app: &App, bot: &str, msg: &Message, now: u64) -> bool {
         // A few seconds late, so the account really is open again.
         p.at = resets_at.map(|t| t + 20).unwrap_or(now + PROBE * (1 << p.tries.min(2)));
         p.tries += 1;
-        if p.messages.is_empty() {
+        if p.messages.is_empty() && p.peers.is_empty() {
             all.remove(bot);
         }
         already
@@ -195,11 +237,20 @@ async fn resume(app: &Arc<App>, id: &str, p: Pause) {
     }
     clear(app, id);
     let messages: Vec<Message> = p.messages.iter().filter_map(|m| app.db.message(*m)).collect();
-    if messages.is_empty() {
+    let peers: Vec<Message> = p.peers.iter().filter_map(|m| app.db.message(*m)).collect();
+    if messages.is_empty() && peers.is_empty() {
         return;
     }
     let en = app.in_english(id);
     app.say(id, if en { "The limit is back. I am continuing where I stopped." } else { "Limit wapas aa gayi hai. Kaam wahin se aage shuru kar raha hun." }, false);
+    for m in peers {
+        begun().lock().unwrap().insert(m.id);
+        app.db.set_status(m.id, "queued");
+        app.enqueue(m);
+    }
+    if messages.is_empty() {
+        return;
+    }
     let m = app.db.add_message(id, "resume", &resume_prompt(&messages), None, false, Some("queued"));
     app.enqueue(m);
 }
@@ -207,6 +258,33 @@ async fn resume(app: &Arc<App>, id: &str, p: Pause) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn work_for_a_teammate_is_paused_not_done() {
+        let dir = std::env::temp_dir().join(format!("zev-limits-test-{}", crate::short_id()));
+        let app = crate::ai::tests::app(&dir);
+        let zev = app.db.create_bot("Zev", "#abcdef", "waddle", "pi", None, false);
+        let editor = app.db.create_bot("Editor", "#abcdef", "waddle", "pi", None, false);
+        let peer = app.db.add_message_from(&editor.id, "peer", "make the film", None, false, None, Some(&zev.id));
+        let d = crate::delegation::start(&app, &zev, &editor, &peer);
+        crate::delegation::running(&app, &peer);
+        hit(&editor.id, "claude/opus", Some(5000));
+        assert!(was_hit(&editor.id));
+        assert!(pause(&app, &editor.id, &peer, 1000));
+        assert!(holds(&app, &editor.id, peer.id));
+        crate::delegation::waits(&app, &peer);
+        let d = app.db.delegation(d.id).unwrap();
+        assert_eq!(d.status, "queued");
+        assert_eq!(crate::delegation::view(&app, &d)["status"], "paused");
+        assert_eq!(app.db.message(d.card_msg.unwrap()).unwrap().question.unwrap()["status"], "paused");
+        assert_eq!(held(&app, &editor.id).len(), 1);
+        crate::delegation::running(&app, &peer);
+        let d = crate::delegation::view(&app, &app.db.delegation(d.id).unwrap());
+        assert_eq!((&d["status"], &d["summary"]), (&serde_json::json!("running"), &serde_json::json!("")));
+        clear(&app, &editor.id);
+        assert!(held(&app, &editor.id).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn a_used_up_limit_is_a_calm_message_and_the_work_is_kept() {

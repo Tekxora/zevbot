@@ -391,7 +391,7 @@ pub async fn update(State(app): State<AppState>, headers: HeaderMap, Json(v): Js
 /// Whether systemd starts this very process again when it ends.
 async fn supervised() -> bool {
     let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    let Some(unit) = groups.lines().last().and_then(|l| l.rsplit('/').next()).filter(|u| u.ends_with(".service")) else { return false };
+    let Some(unit) = groups.lines().last().and_then(|l| l.rsplit('/').find(|u| u.ends_with(".service"))) else { return false };
     for scope in ["--system", "--user"] {
         let shown = Command::new("systemctl").args([scope, "show", unit, "-p", "MainPID", "-p", "Restart"]).stdin(Stdio::null()).stderr(Stdio::null()).output().await;
         let shown = shown.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();

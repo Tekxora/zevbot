@@ -63,6 +63,8 @@ mod runner;
 mod s3;
 mod storage;
 mod sandbox;
+mod cgroups;
+mod tidy;
 mod screen;
 mod security;
 mod shown;
@@ -170,6 +172,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         return println!("ZevBot {}", about::VERSION);
     }
+    cgroups::start();
     let runtime = runtime();
     runtime.block_on(serve());
 }
@@ -315,6 +318,7 @@ async fn serve() {
     limits::start(app.clone());
     about::start(app.clone());
     storage::spawn_background(app.clone());
+    tidy::start(app.clone());
     let sandbox_app = app.clone();
     tokio::spawn(async move {
         loop {

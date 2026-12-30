@@ -45,9 +45,25 @@ pub fn running(app: &Arc<App>, peer: &Message) {
     let Some(d) = app.db.delegation_for(peer.id) else {
         return;
     };
-    if app.db.set_delegation_status(d.id, "running", None) {
+    let begins_again = d.summary.as_deref() == Some(WAITS);
+    if app.db.set_delegation_status(d.id, "running", begins_again.then_some("")) {
         update_card(app, d.id, false);
     }
+}
+
+/// The teammate's AI limit is used up: the work waits and goes on by itself.
+pub fn waits(app: &Arc<App>, peer: &Message) {
+    if let Some(d) = app.db.delegation_for(peer.id)
+        && app.db.set_delegation_status(d.id, "queued", Some(WAITS))
+    {
+        update_card(app, d.id, false);
+    }
+}
+const WAITS: &str = "Not finished: waiting for the AI limit, then it goes on by itself.";
+
+/// Work that waits for the limit is still queued, and is shown as paused: never as done.
+fn shown_status(d: &Delegation) -> &str {
+    if d.status == "queued" && d.summary.as_deref() == Some(WAITS) { "paused" } else { &d.status }
 }
 
 /// The teammate finished: the card shows the outcome at once. `notify` is false when the
@@ -95,6 +111,7 @@ pub fn dropped(app: &Arc<App>, messages: &[Message]) {
 /// What the web and the phone app show for a delegation: the row plus the teammate's live state.
 pub fn view(app: &App, d: &Delegation) -> Value {
     let mut v = serde_json::to_value(d).unwrap_or(Value::Null);
+    v["status"] = json!(shown_status(d));
     let to = app.db.bot(&d.to_bot);
     let from = app.db.bot(&d.from_bot);
     v["toName"] = json!(
@@ -153,7 +170,7 @@ pub fn prompt_lines(app: &App, from: &str) -> String {
                 .as_deref()
                 .map(|s| format!(": {s}"))
                 .unwrap_or_default();
-            format!("- To {name}: {} [{}{result}]", d.task, d.status)
+            format!("- To {name}: {} [{}{result}]", d.task, shown_status(&d))
         })
         .collect();
     if lines.is_empty() {
@@ -224,7 +241,7 @@ fn card(d: &Delegation) -> Value {
         "delegation": d.id,
         "to": d.to_bot,
         "task": d.task,
-        "status": d.status,
+        "status": shown_status(d),
         "summary": d.summary,
         "startedAt": d.created_at,
         "finishedAt": d.finished_at,

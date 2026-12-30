@@ -97,7 +97,7 @@ const RISKS: &[(&[&str], &str)] = &[
 ];
 
 /// Guard revision shared by botd and zev-rootd. A mismatch means one binary is old.
-pub const GUARD: &str = "2026-12-30-reads";
+pub const GUARD: &str = "2026-12-30-loops";
 
 /// File names and folders whose contents are secrets. A search pattern may name
 /// them; opening the file still asks.
@@ -115,7 +115,8 @@ const ALWAYS_READ_ONLY: &[&str] = &[
     "false", "test", "[", "nproc", "lscpu", "lsmem", "vmstat", "iostat", "mpstat", "readlink",
     "realpath", "basename", "dirname", "tree", "findmnt", "dig", "host", "nslookup", "getent",
     "last", "w", "who", "cd", "pwd", "nl", "rev", "tac", "strings", "sleep", "systemd-analyze",
-    "apt-cache", "openssl", "ping", "ffprobe",
+    "apt-cache", "openssl", "ping", "ffprobe", "seq", "pidof", "comm", "paste", "fold", "numfmt", "sar",
+    "break", "continue", ":",
 ];
 
 /// On the card of a command that "always allow" does not cover.
@@ -246,13 +247,94 @@ fn safe_assignment(token: &str) -> bool {
         if !ident || dangerous_assignment(name) || value.contains(['$', '`', '\n', ';', '|', '&', '<', '>']) {
             return false;
         }
-        matches!(name, "PM2_HOME" | "SYSTEMD_PAGER" | "PAGER" | "LANG" | "LC_ALL" | "TZ" | "COLUMNS" | "SYSTEMD_COLORS")
-            || value.starts_with('/')
+        match name {
+            "SYSTEMD_PAGER" | "PAGER" => matches!(value, "" | "cat"),
+            "PM2_HOME" | "LANG" | "LC_ALL" | "TZ" | "COLUMNS" | "SYSTEMD_COLORS" => true,
+            _ => false,
+        }
     })
+}
+
+/// A step that only gives plain values to variables: `D=/work/x`, `d=$(ls -d x | head -1)`. No
+/// command stands behind them, so none can be changed by them. `variables_plain` follows where
+/// the values go.
+fn only_assigns(tokens: &[&str]) -> bool {
+    !tokens.is_empty()
+        && tokens.iter().all(|t| {
+            t.split_once('=').is_some_and(|(name, value)| {
+                let value = bare(value);
+                let ident = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
+                ident && !dangerous_assignment(name) && !value.starts_with('-') && value.chars().all(|c| c.is_alphanumeric() || "_./:,+%@$*=-".contains(c))
+            })
+        })
+}
+
+/// Whether a text uses one of these variables, or the output of another command.
+fn uses(text: &str, loose: &[String]) -> bool {
+    text.contains("SUBST")
+        || loose.iter().any(|name| {
+            text.match_indices(&format!("${name}")).any(|(i, m)| !text[i + m.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        })
+}
+
+/// Follows values that are known only when the command runs (`$(...)`, `read`, a loop over them).
+/// Such a value may name a file to list or measure. It never becomes an option of a command whose
+/// options can change something, and no file is opened whose name only that value gives.
+fn variables_plain(flat: &str) -> bool {
+    let mut loose: Vec<String> = vec![];
+    for segment in segments(flat) {
+        let Some(words) = shell_words(segment.trim()) else {
+            if segment.contains('$') || segment.contains("SUBST") { return false } else { continue };
+        };
+        let mut words: &[String] = &words;
+        while words.first().is_some_and(|w| matches!(w.as_str(), "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "sudo")) {
+            words = &words[1..];
+        }
+        if words.first().is_some_and(|w| w == "for") {
+            let values = words.get(3..).unwrap_or_default();
+            if values.iter().any(|v| v.starts_with('-') || secret_path(v)) {
+                return false;
+            }
+            if let Some(name) = words.get(1).filter(|_| values.iter().any(|v| uses(v, &loose) || v.rsplit('/').next().is_some_and(|n| n.starts_with('.') && n.contains('*')))) {
+                loose.push(name.clone());
+            }
+            continue;
+        }
+        while let Some((name, value)) = words.first().and_then(|w| w.split_once('=')).filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+            if value.starts_with('-') || secret_path(value) {
+                return false;
+            }
+            if uses(value, &loose) {
+                loose.push(name.to_string());
+            }
+            words = &words[1..];
+        }
+        let Some(cmd) = words.first().map(|w| word(w)) else { continue };
+        let args = &words[1..];
+        if cmd == "read" {
+            loose.extend(args.iter().filter(|a| !a.starts_with('-')).cloned());
+            continue;
+        }
+        let options_matter = !ALWAYS_READ_ONLY.contains(&cmd.as_str()) || matches!(cmd.as_str(), "sort" | "date" | "hostname" | "openssl" | "tree");
+        if options_matter && args.iter().any(|a| uses(a, &loose)) {
+            return false;
+        }
+        let opens = grep_like(&cmd) || reader(&cmd) && !matches!(cmd.as_str(), "wc" | "stat" | "file" | "md5sum" | "sha1sum" | "sha256sum");
+        if opens && args.iter().any(|a| uses(a.rsplit('/').next().unwrap_or(a), &loose)) {
+            return false;
+        }
+    }
+    true
 }
 
 fn segment_read_only(segment: &str) -> bool {
     let mut tokens: Vec<&str> = segment.split_whitespace().collect();
+    while tokens.first().is_some_and(|t| matches!(*t, "do" | "then" | "else" | "while" | "until" | "!")) {
+        tokens.remove(0);
+    }
+    if only_assigns(&tokens) {
+        return true;
+    }
     // Prefixes that do not change what runs.
     loop {
         match tokens.first().map(|t| word(t)).as_deref() {
@@ -303,11 +385,21 @@ fn segment_read_only(segment: &str) -> bool {
         return match cmd.as_str() {
             "sort" => !args.iter().any(|a| a.starts_with("-o") || a.starts_with("--output") || a.starts_with("--compress")),
             "openssl" => matches!(sub, "x509" | "s_client" | "version"),
+            "date" => !has(&args, &["-s", "--set"]) && !args.iter().any(|a| a.starts_with("-s")) && args.iter().enumerate().all(|(i, a)| a.starts_with(['-', '+']) || i > 0),
+            "hostname" => args.iter().all(|a| matches!(*a, "-f" | "-i" | "-I" | "-s" | "-d" | "--fqdn")),
+            "tree" => !args.iter().any(|a| a.starts_with("-o")),
             _ => true,
         };
     }
     match cmd.as_str() {
         "find" => !has(&args, &["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
+        "node" | "php" | "npm" | "ffmpeg" | "cargo" | "rustc" | "claude" if matches!(args.as_slice(), ["-v" | "--version" | "-version"]) => true,
+        "read" => args.iter().all(|a| *a == "-r" || a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !dangerous_assignment(a)),
+        "fail2ban-client" => matches!(args.as_slice(), ["status" | "ping" | "banned" | "version"] | ["status", _]),
+        "sshd" => matches!(args.as_slice(), ["-T" | "-t"]),
+        "sysctl" => !args.is_empty() && args.iter().all(|a| !a.contains('=') && (!a.starts_with('-') || matches!(*a, "-a" | "-n" | "-e" | "--all" | "--values"))),
+        "swapon" => matches!(args.as_slice(), ["--show" | "-s"]),
+        "loginctl" => matches!(sub, "" | "list-sessions" | "list-users" | "session-status" | "user-status" | "show-session" | "show-user"),
         "python" | "python3" => python_read_only(segment),
         "xargs" => xargs_read_only(segment),
         "sqlite3" => sqlite_cli_read_only(segment),
@@ -1072,7 +1164,7 @@ pub fn secret_path(path: &str) -> bool {
     }
     let low = path.to_lowercase();
     let name = low.rsplit('/').next().unwrap_or(&low);
-    if name == ".env" || name.starts_with(".env.") || name.ends_with(".env") || name.contains(".env.") {
+    if name.starts_with(".env") || name.ends_with(".env") || name.contains(".env.") {
         return true;
     }
     if low.contains("/.ssh/") || low.ends_with("/.ssh") || low.starts_with(".ssh/") || low == ".ssh" || low.starts_with("~/.ssh") {
@@ -1097,6 +1189,10 @@ pub fn secret_path(path: &str) -> bool {
 fn secret_search_root(path: &str) -> bool {
     let path = bare(path).trim_end_matches('/');
     let low = path.to_lowercase();
+    // Plain settings of the system, where no password or key is kept.
+    if ["/etc/systemd", "/etc/cron", "/etc/rc", "/etc/init.d", "/etc/logrotate", "/etc/fail2ban", "/etc/apt/sources"].iter().any(|d| low.starts_with(d)) && !low.contains("..") {
+        return secret_path(path);
+    }
     secret_path(path)
         || low == "/etc"
         || low.starts_with("/etc/")
@@ -1126,6 +1222,13 @@ fn short_has(flag: &str, letter: char) -> bool {
 /// Whether this host command opens a secret file or searches a credential folder.
 pub fn reads_secrets(command: &str) -> bool {
     if segments(command).iter().any(|segment| segment_reads_secrets(segment.trim())) {
+        return true;
+    }
+    // xargs opens what the step before it names.
+    if command.contains("xargs") && command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '(' | ')')).any(secret_path) && segments(command).iter().any(|s| {
+        let words = shell_words(s.trim()).unwrap_or_default();
+        words.first().map(|w| word(w)).as_deref() == Some("xargs") && words.iter().any(|w| reader(&word(w)) || grep_like(&word(w)))
+    }) {
         return true;
     }
     substitution_inners(command).iter().any(|inner| reads_secrets(inner))
@@ -1365,7 +1468,7 @@ fn proven_syntax(command: &str, depth: u8) -> bool {
     let Some(flat) = flatten_substitutions(&exact, depth) else {
         return false;
     };
-    segments(&flat).iter().all(|segment| segment_read_only(segment.trim()))
+    segments(&flat).iter().all(|segment| segment_read_only(segment.trim())) && variables_plain(&flat)
 }
 
 /// Title of the approval card for a host command.
@@ -1586,6 +1689,61 @@ mod tests {
     use super::*;
     fn ro(c: &str) -> bool {
         review(c).read_only
+    }
+    /// Reads that showed a card in real use, though nothing in them changes the server.
+    const REAL_READS: &[&str] = &[
+        r#"grep -rnE "sshd|ssh\.service" /etc/rc.local /etc/crontab /etc/cron.d /etc/systemd/system /var/spool/cron/crontabs --include=* -s"#,
+        "fail2ban-client status sshd",
+        "systemctl status ssh sshd --no-pager; ss -ltnp | grep sshd; journalctl -u ssh -n 50 --no-pager",
+        "sshd -T | grep -iE 'permitroot|passwordauth'",
+        r#"cd /home/acme/data/bots; for b in aa bb; do d=$(ls -d $b* | head -1); echo "== $d"; stat -c '%y' $d/actions.jsonl; tail -n 3 $d/actions.jsonl | cut -c1-500; done; ls -lt --time-style=long-iso /home/acme/outputs/aa* | head -20"#,
+        r#"D=/home/acme/work; ls -laR $D/runs | head -40; find $D/runs/_netlock -maxdepth 3 -name '*.jsonl' | xargs tail -n 25 | cut -c1-300; cat $D/tools/probe.sh; cd /home/acme/app; ls docs scripts 2>/dev/null; cat .git/HEAD; grep -A3 'remote "origin"' .git/config | sed -E 's#//[^@/]*@#//***@#'; date"#,
+        r#"cd /home/acme/app && cat egress.rs; cat bin/egress.rs | head -200; grep -nE 'fn |rate_limit|usage' limits.rs | head -40; grep -rnE 'token.json|claude_token|x-api-key' --include=*.rs . | cut -c1-200 | head -40"#,
+        r#"cd /home/acme/app && git log --oneline | head -5; git status --short | head; find . -name '*.rs' -not -path './target/*' | xargs wc -l | sort -n | tail -60"#,
+        r#"grep -nEi "oauth|credential|\"--|\.env\(|env_clear|HOME" /home/acme/server/src/cli_model.rs | head -120"#,
+        r#"cd /home/acme/work && tail -n 60 STATUS.md NOTES.md 2>/dev/null; for f in $(find . ../old -name 'duel*.mp4' -not -path '*/clips/*'); do echo "$f"; ffprobe -v error -show_entries format=duration -of compact "$f"; done"#,
+        "ls -la /home/acme/ 2>/dev/null | head -30; ls /home/acme/api/.env* 2>/dev/null",
+        r#"grep -rlE "compare trick|^name: writer" /home/acme --include=*.md --exclude-dir=.git 2>/dev/null | xargs -r -d '\n' ls -l"#,
+        r#"sqlite3 -readonly -header /home/acme/app.sqlite "select a, round(b,1) pos, datetime(c/1000,'unixepoch','+5 hours') at from t order by 1, 3 desc""#,
+        r#"sqlite3 -readonly /home/acme/app.sqlite "select sql from sqlite_master where type='table' and (name like '%web%' or name like '%seo%')""#,
+        r#"df -B1 --output=avail /; for u in https://a.example/ https://b.example/; do curl -s -m 20 -o /dev/null -w "%{http_code} %{time_total}s $u\n" "$u"; done; systemctl is-active nginx mysql"#,
+        "find /home/acme -name '*.log' | while read -r f; do wc -l \"$f\"; done",
+        "loginctl list-sessions; swapon --show; sysctl vm.swappiness; cat /proc/meminfo | head -5",
+    ];
+    #[test]
+    fn real_reads_run_without_a_card() {
+        let asks: Vec<&&str> = REAL_READS.iter().filter(|c| !ro(c)).collect();
+        assert!(asks.is_empty(), "{asks:#?}");
+    }
+    #[test]
+    fn a_read_only_look_never_hides_a_change_or_a_secret() {
+        let mut hidden = vec![];
+        for c in [
+            "find /home $(echo -delete)",
+            "for x in -delete; do find /home $x; done",
+            "X=-delete; find /home $X",
+            "x=$(echo -delete); find /home $x",
+            "F=/root/.ssh/id_rsa; cat $F",
+            "for f in /home/acme/.env; do cat $f; done",
+            "for f in $(ls -a /home/acme); do cat $f; done",
+            "ls /home/acme/.env | xargs cat",
+            "find /home -type f | while read f; do cat $f; done",
+            "find /home -type f | while read f; do rm $f; done",
+            "for c in reboot; do $c; done",
+            "fail2ban-client set sshd unbanip 1.2.3.4",
+            "sshd -D",
+            "sysctl -w vm.swappiness=1",
+            "sysctl vm.swappiness=1",
+            "date -s 2020-01-01",
+            "hostname other",
+            "grep -r password /etc",
+            "grep -r . /etc/letsencrypt",
+            "swapon /swapfile",
+            "loginctl terminate-user x",
+        ] {
+            if ro(c) { hidden.push(c) }
+        }
+        assert!(hidden.is_empty(), "{hidden:#?}");
     }
     #[test]
     fn inspections_run_without_asking() {

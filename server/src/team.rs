@@ -221,7 +221,7 @@ pub fn prompt(app: &App, bot: &Bot) -> String {
         .collect();
     if !mates.is_empty() {
         out.push_str(&format!(
-            "\n\n## Your team\nHand work to a teammate with ask_bot (name, message). It goes to their chat at once; their answer comes back to you as a message, so do not wait or poll. The owner gave the work to you: they hear the result from you, never from them, so do not tell a teammate to report to them or to post in their own chat. Give the full context in the message: goal, inputs (file paths in /workspace), what to send back. Do it yourself when it is your own role. This list is the whole team as it is now, new bots included, whatever older messages say; never tell the owner that a bot listed here does not exist. To know what a teammate knows or did, read it: memory with bot (their memory) and chat_history with bot (their chat with the owner). The state in brackets is live, read when this run started: never tell the owner a teammate is still working on something unless it says working now; if its last task failed, say so plainly.\n{}",
+            "\n\n## Your team\nHand work to a teammate with ask_bot (name, message). It goes to their chat at once; their answer comes back to you as a message, so do not wait or poll. The owner gave the work to you: they hear the result from you, never from them, so do not tell a teammate to report to them or to post in their own chat. Give the full context in the message: goal, inputs (file paths in /workspace), what to send back. Do it yourself when it is your own role. This list is the whole team as it is now, new bots included, whatever older messages say; never tell the owner that a bot listed here does not exist. To know what a teammate knows or did, read it: memory with bot (their memory) and chat_history with bot (their chat with the owner). What each is doing right now comes with the message you are given: never tell the owner a teammate is still working on something unless it says working now; if its last task failed, say so plainly.\n{}",
             mates.join("\n")
         ));
     }
@@ -302,7 +302,23 @@ pub fn mate(app: &App, from: &Bot, name: &str) -> Result<Bot, String> {
 /// ended. Only what the database and the run queue show.
 fn live_state(app: &App, bot: &str) -> String {
     if app.works(bot) || app.has_work(bot) {
-        return "working now".into();
+        let one = |t: &str, n: usize| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect::<String>();
+        let mut out = String::from("working now");
+        if let Some(task) = app.db.running_message(bot) {
+            out.push_str(&format!(" on: {}", one(&task.text, 140)));
+        }
+        for card in app.db.running_plans(Some(bot)).iter().filter_map(|m| m.question.as_ref()).take(2) {
+            let steps = card["steps"].as_array().cloned().unwrap_or_default();
+            let done = steps.iter().filter(|s| s["status"] == "done").count();
+            let active = steps.iter().find(|s| s["status"] == "active").and_then(|s| s["title"].as_str()).unwrap_or("");
+            if !steps.is_empty() {
+                out.push_str(&format!("; {done} of {} steps done, now: {}", steps.len(), one(active, 80)));
+            }
+        }
+        return out;
+    }
+    if !crate::limits::held(app, bot).is_empty() {
+        return "stopped by the AI usage limit with work unfinished; it goes on by itself when the limit is back".into();
     }
     match app.db.last_message(bot) {
         Some(m) if m.error => format!("idle; its last task ended with an error: {}", m.text.chars().take(160).collect::<String>()),

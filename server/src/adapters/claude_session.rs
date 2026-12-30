@@ -321,9 +321,9 @@ async fn serve(stream: UnixStream, tools: Arc<Vec<Value>>, calls: mpsc::Unbounde
     }
 }
 
-/// Maximum characters for a single MCP tool output text block (~16k-20k tokens).
+/// Maximum characters for a single MCP tool output text block (~10k-20k tokens).
 /// Keeps single noisy tool calls from blowing out prompt context while leaving multi-hour runs unlimited.
-const MAX_MCP_RESULT_CHARS: usize = 64_000;
+const MAX_MCP_RESULT_CHARS: usize = 40_000;
 
 fn cap_mcp_result(mut result: Value) -> Value {
     if let Some(items) = result.get_mut("content").and_then(Value::as_array_mut) {
@@ -367,7 +367,7 @@ async fn start(
         (true, Cli::Antigravity) => "\n\nYou have no tools here. Answer in text.".to_string(),
         _ => format!("\n\nYour tools come from the \"{SERVER}\" server: a tool named in these instructions as `x` is `{}`. They are your only tools.", cli.tool("x")),
     };
-    std::fs::write(dir.join("system.md"), format!("{system}{tool_note}")).map_err(|_| "Cannot prepare the Claude session")?;
+    std::fs::write(dir.join("system.md"), format!("{}{tool_note}", without_mark(system))).map_err(|_| "Cannot prepare the Claude session")?;
     let listener = UnixListener::bind(dir.join("mcp.sock")).map_err(|_| "Cannot open ZevBot's tools for Claude")?;
     let mut command = spawn(&dir).map_err(ModelError::from)?;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -474,6 +474,16 @@ fn prepared(key: &str) -> Option<(Arc<Session>, OwnedMutexGuard<Inner>)> {
         let running = guard._child.try_wait().is_ok_and(|exit| exit.is_none());
         (guard.sent.is_empty() && running).then(|| (s.clone(), guard))
     })
+}
+
+/// A last line that tells two sub-agents with the same instructions apart. It names the session
+/// and is not sent to the model, so all of them share one cached prompt.
+const MARK: &str = "\n<<sub-agent ";
+pub fn marked(system: &str, id: &str) -> String {
+    format!("{system}{MARK}{id}>>")
+}
+fn without_mark(system: &str) -> &str {
+    system.rfind(MARK).filter(|_| system.ends_with(">>")).map_or(system, |at| &system[..at])
 }
 
 fn system_text(history: &[Value]) -> String {
@@ -681,8 +691,8 @@ async fn feed(inner: &mut Inner, new: &[&Value]) -> Result<bool, ModelError> {
     Ok(true)
 }
 
-fn proposal(text: &str, calls: Vec<Value>, cached: u64) -> Value {
-    json!({"role":"assistant","content":text.trim(),"tool_calls":calls,"_zev_cached":cached})
+fn proposal(text: &str, calls: Vec<Value>, usage: &TurnUsageTracker) -> Value {
+    json!({"role":"assistant","content":text.trim(),"tool_calls":calls,"_zev_cached":usage.cached,"_zev_context":usage.context})
 }
 
 /// Extracts (total_input, cache_read, output) from an Anthropic/Claude CLI usage JSON object.
@@ -727,7 +737,10 @@ struct TurnUsageTracker {
     current_msg_id: Option<String>,
     /// Messages already counted. One message with several calls comes back over several rounds.
     input_ids: HashSet<String>,
-    output_ids: HashSet<String>,
+    /// Output counted per message so far: it starts at a token or two and grows to its real size.
+    output_ids: HashMap<String, u64>,
+    /// Tokens in the newest message's whole context.
+    context: u64,
     /// Whether this turn's input and output were counted from its messages: the turn's result
     /// repeats their sum.
     seen_input: bool,
@@ -750,6 +763,7 @@ impl TurnUsageTracker {
         let mut emit_out = 0u64;
         if inp > 0 {
             self.seen_input = true;
+            self.context = inp;
             let already = msg_id.is_some_and(|id| self.input_ids.contains(id));
             if !already {
                 if let Some(id) = msg_id {
@@ -762,13 +776,13 @@ impl TurnUsageTracker {
         }
         if out > 0 {
             self.seen_output = true;
-            let already = msg_id.is_some_and(|id| self.output_ids.contains(id));
-            if !already {
+            let before = msg_id.and_then(|id| self.output_ids.get(id).copied()).unwrap_or(0);
+            if out > before {
                 if let Some(id) = msg_id {
-                    self.output_ids.insert(id.to_string());
+                    self.output_ids.insert(id.to_string(), out);
                 }
-                self.turn_output += out;
-                emit_out = out;
+                emit_out = out - before;
+                self.turn_output += emit_out;
             }
         }
         if emit_in > 0 || emit_out > 0 {
@@ -903,7 +917,7 @@ async fn drive(
                         if text.trim().is_empty() && batch.is_empty() {
                             return Err(format!("{}: {who} ended its turn without a reply", super::EMPTY_REPLY).into());
                         }
-                        return Ok(proposal(&text, batch, inner.usage.cached));
+                        return Ok(proposal(&text, batch, &inner.usage));
                     }
                     _ => {}
                 }
@@ -930,7 +944,7 @@ async fn drive(
                         continue;
                     }
                     let more = starts && tasks > batch.len();
-                    let mut reply = proposal(&text, batch, inner.usage.cached);
+                    let mut reply = proposal(&text, batch, &inner.usage);
                     if more {
                         reply["_zev_more"] = json!(true);
                     }
@@ -1047,6 +1061,20 @@ mod tests {
         assert!(!is_sub_agent(&session_key_for("claude/x", &main, &[])));
         close_sub_agent(&worker);
         assert!(!is_sub_agent(&key));
+    }
+
+    #[test]
+    fn output_is_counted_as_it_grows_and_the_mark_stays_out_of_the_prompt() {
+        let mut t = TurnUsageTracker::default();
+        let mut out = 0;
+        let mut on = |e: AgentEvent| if let AgentEvent::Tokens { output, .. } = e { out += output };
+        for n in [2u64, 2, 900, 900] {
+            t.record_event(&json!({"type":"assistant","message":{"id":"m1","usage":{"input_tokens":5,"output_tokens":n}}}), &mut on);
+        }
+        t.record_event(&json!({"type":"assistant","message":{"id":"m2","usage":{"input_tokens":5,"output_tokens":30}}}), &mut on);
+        assert_eq!(out, 930);
+        assert_eq!(without_mark(&marked("prompt", "a1b2")), "prompt");
+        assert_eq!(without_mark("prompt"), "prompt");
     }
 
     /// A stand-in for `claude -p` that speaks the same stream-json and calls the MCP tool.
