@@ -45,26 +45,62 @@ fn log_has_outside(app: &App, bot: &str, since_ms: i64) -> bool {
 
 fn entry_is_outside(entry: &Value) -> bool {
     let tool = entry["tool"].as_str().unwrap_or("");
-    let args = entry["args"].as_str().unwrap_or("");
-    let low = format!("{tool} {args}").to_lowercase();
+    let raw = entry["args"].as_str().unwrap_or("");
+    let args: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let tool = tool.rsplit(':').next().unwrap_or(tool);
+    let op = args["operation"].as_str().unwrap_or("").to_lowercase();
+    let command = args["command"].as_str().unwrap_or(raw);
     match tool {
-        "gmail" => ["send", "reply", "forward"].iter().any(|w| low.contains(w)),
-        "youtube" | "tiktok" | "linkedin" | "meta" | "poster" => {
-            ["publish", "upload", "post", "share"].iter().any(|w| low.contains(w))
+        "gmail" => matches!(op.as_str(), "send" | "reply" | "forward") || raw.to_lowercase().contains("\"operation\":\"send\""),
+        "youtube" | "tiktok" | "linkedin" | "meta" | "poster" | "planner" => {
+            matches!(op.as_str(), "published" | "update_published" | "update_remote" | "upload" | "publish" | "post")
         }
-        "content" | "article_planner" => ["publish", "schedule", "live"].iter().any(|w| low.contains(w)),
-        "github" => low.contains("\"method\":\"post\"") || low.contains("\"method\":\"put\"") || low.contains("\"method\":\"patch\"") || low.contains("\"method\":\"delete\"") || low.contains("merge") || low.contains("push"),
-        "repo" => low.contains("push"),
-        "ads" => ["spend", "launch", "budget", "publish", "enable"].iter().any(|w| low.contains(w)),
-        "composio" => !["list", "get", "search", "read", "fetch"].iter().any(|w| low.contains(w)),
-        "server_shell" => {
-            let command = serde_json::from_str::<Value>(args).ok().and_then(|v| v["command"].as_str().map(str::to_string)).unwrap_or_else(|| args.to_string());
-            crate::hostjobs::deploys(&command) || !crate::server_guard::review(&command).read_only
+        "content" => matches!(op.as_str(), "upload_image" | "save"),
+        "article_planner" => matches!(op.as_str(), "schedule" | "publish_now" | "delete"),
+        "github" => {
+            let method = args["method"].as_str().unwrap_or("").to_ascii_uppercase();
+            !method.is_empty() && method != "GET"
         }
-        "browser" => low.contains("upload"),
+        "repo" => op == "push",
+        "ads" => matches!(op.as_str(), "request"),
+        "composio" => {
+            let slug = args["slug"].as_str().unwrap_or(raw).to_ascii_uppercase();
+            !["LIST", "GET", "SEARCH", "READ", "FETCH", "INSPECT"].iter().any(|w| slug.contains(w))
+        }
+        "database" => {
+            let query = args["query"].as_str().unwrap_or(raw);
+            !crate::broker::read_only_query(query)
+        }
+        "server_shell" | "shell" | "job" => host_command_is_outside(command),
+        "browser" => op == "upload",
+        "report" => op == "post",
         _ => false,
     }
+}
+
+/// A local render, build or draft can run again. A deploy, a push, a payment, or
+/// a command that changes the live server must wait: repeating it could double
+/// the effect. An ordinary script or ffmpeg write is local work, so it resumes.
+fn host_command_is_outside(command: &str) -> bool {
+    let low = command.to_lowercase();
+    if crate::hostjobs::deploys(command)
+        || low.contains("git push")
+        || low.split_whitespace().any(|w| w == "scp" || w.ends_with("/scp"))
+        || ["sendmail", "mail ", "publish", "deploy"].iter().any(|w| low.contains(w))
+    {
+        return true;
+    }
+    matches!(
+        crate::server_guard::every_time(command),
+        Some(
+            "it changes or deletes database data"
+                | "it can wipe a disk"
+                | "it turns the whole server off"
+                | "it changes who can get into the server"
+                | "it puts a website change live, which waits for your word"
+                | "it removes something or sends it away for good"
+        )
+    )
 }
 
 fn count_key(bot: &str, id: i64) -> String {
@@ -114,8 +150,12 @@ mod tests {
         let path = app.bot_dir(&bot.id).join("actions.jsonl");
         std::fs::write(&path, format!("{}\n", json!({"tool":"video_inspect","args":"{\"path\":\"/outputs/a.mp4\"}","at": crate::owner_auth::now()}))).unwrap();
         assert!(!needs_owner(&app, &bot.id, 0, "Check the video"));
+        std::fs::write(&path, format!("{}\n", json!({"tool":"shell","args":"{\"command\":\"ffmpeg -i /outputs/a.mov /outputs/a.mp4\"}","at": crate::owner_auth::now()}))).unwrap();
+        assert!(!needs_owner(&app, &bot.id, 0, "Render the video"));
         std::fs::write(&path, format!("{}\n", json!({"tool":"gmail","args":"{\"operation\":\"send\"}","at": crate::owner_auth::now()}))).unwrap();
         assert!(needs_owner(&app, &bot.id, 0, "Send the mail"));
+        std::fs::write(&path, format!("{}\n", json!({"tool":"server_shell","args":"{\"command\":\"sudo site-deploy\"}","at": crate::owner_auth::now()}))).unwrap();
+        assert!(needs_owner(&app, &bot.id, 0, "Deploy the site"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

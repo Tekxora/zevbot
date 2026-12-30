@@ -3105,7 +3105,7 @@ pub async fn fill_login(
 
 /// One read-only SQL statement: SELECT, SHOW, DESCRIBE or EXPLAIN, without a second statement
 /// or a file export.
-fn read_only_query(query: &str) -> bool {
+pub(crate) fn read_only_query(query: &str) -> bool {
     let q = query.trim().trim_end_matches(';').trim().to_lowercase();
     let first = q.split_whitespace().next().unwrap_or("");
     matches!(first, "select" | "show" | "describe" | "desc" | "explain" | "with")

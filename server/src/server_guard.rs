@@ -743,6 +743,7 @@ fn python_script_read_only(script: &str) -> bool {
         "compile(", "__import__", "importlib", "socket", "urllib", "requests", "http.client",
         "shutil", "pathlib", "pickle", "ctypes", "getattr", "setattr", "globals(", "locals(",
         "breakpoint", "input(", "os.remove", "os.unlink", "os.rename",
+        "executescript", "executemany", ".backup", "iterdump",
     ];
     if BAD.iter().any(|b| low.contains(b)) {
         return false;
@@ -1277,6 +1278,7 @@ mod tests {
             "sqlite3 /tmp/app.sqlite \"DELETE FROM messages\"",
             "cat /home/zev/app/.env",
             "python3 -c \"import sqlite3; print(open('/home/zev/.env').read())\"",
+            "python3 -c \"import sqlite3; c=sqlite3.connect('file:/tmp/app.sqlite?mode=ro', uri=True); c.execute('SELECT 1'); c.executescript('DELETE FROM messages')\"",
         ] {
             assert!(!ro(c), "must not pass as read-only: {c}");
         }
