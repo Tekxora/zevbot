@@ -6,7 +6,7 @@
 Everything below is a starting point. When the brief, the brand style or the owner's memory says something else (pacing, music level, voice speed, repeated clips, long static shots), do that. Three things always hold: no error pages in a finished video, no real customer data on screen, and no hand-written raw-frame ffmpeg pipes.
 
 ## 1. Style first
-Call `content_list_styles` and read the brand's style before recording or writing code. If there is none, propose one in two lines (look, pace, voice, music, language), ask once, and save what the owner answers. Never assume a look, voice, voice speed or language.
+Call `content_list_styles` and read the brand's style before recording or writing code. If there is none, propose one in two lines (look, pace, voice, music, language), ask once, and save what the owner answers. Never assume a look, voice, voice speed or language. Do not ask again once they have answered. When they asked for several videos, keep going through all of them.
 
 ## 2. The voice sets the timing
 - New voice: `voice_generate`. A file the owner gave: `voice_transcribe`.

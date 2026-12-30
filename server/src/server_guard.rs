@@ -1,7 +1,8 @@
 //! Owner guard for host (root) commands. Shared by botd and zev-rootd.
 //!
 //! A host command runs without asking only when every part of it is a known
-//! read-only inspection. Anything else, including anything this module cannot
+//! read-only inspection, including a few scripts and substitutions we can prove
+//! only read (ADR 0064). Anything else, including anything this module cannot
 //! prove read-only, needs the owner's approval: a card for that exact command, or
 //! "always allow" for server changes in the owner's permissions (ADR 0053). What
 //! could not be undone or would hand out secrets shows a card every time.
@@ -109,7 +110,7 @@ const ALWAYS_READ_ONLY: &[&str] = &[
     "false", "test", "[", "nproc", "lscpu", "lsmem", "vmstat", "iostat", "mpstat", "readlink",
     "realpath", "basename", "dirname", "tree", "findmnt", "dig", "host", "nslookup", "getent",
     "last", "w", "who", "cd", "pwd", "nl", "rev", "tac", "strings", "sleep", "systemd-analyze",
-    "apt-cache", "openssl", "ping",
+    "apt-cache", "openssl", "ping", "ffprobe",
 ];
 
 /// On the card of a command that "always allow" does not cover.
@@ -119,6 +120,11 @@ pub const EVERY_TIME: &str = "Asked every time";
 /// the setting. Text the guard cannot read, such as an encoded script, counts as the worst.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn every_time(command: &str) -> Option<&'static str> {
+    // A command we can prove only reads follows the setting, even when it uses
+    // python, xargs or $( ) to do that reading.
+    if review(command).read_only {
+        return None;
+    }
     let low = command.to_lowercase();
     let spaced = format!(" {} ", low.replace([';', '|', '&', '(', ')', '\'', '"', '\n', '\t', '`', '\\', '{', '}'], " ").split_whitespace().map(|t| if ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/", "/usr/local/sbin/"].iter().any(|d| t.starts_with(d)) { t.rsplit('/').next().filter(|w| COMMANDS.contains(w)).unwrap_or(t) } else { t }).collect::<Vec<_>>().join(" "));
     let any = |list: &[&str]| list.iter().any(|n| spaced.contains(n));
@@ -282,6 +288,10 @@ fn segment_read_only(segment: &str) -> bool {
     }
     match cmd.as_str() {
         "find" => !has(&args, &["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
+        "python" | "python3" => python_read_only(segment),
+        "xargs" => xargs_read_only(segment),
+        "sqlite3" => sqlite_cli_read_only(segment),
+        "bash" | "sh" => shell_c_read_only(segment),
         // Only line-range printing, such as sed -n '1,20p' file.
         "sed" => args.iter().all(|a| !a.starts_with('-') || *a == "-n")
             && args.iter().find(|a| !a.starts_with('-')).is_some_and(|script| {
@@ -430,6 +440,487 @@ fn segments(text: &str) -> Vec<String> {
     out
 }
 
+/// Redirects that only throw output away.
+fn discard_redirects(text: &str) -> String {
+    text.replace("2>&1", " ")
+        .replace("&>/dev/null", " ")
+        .replace("&> /dev/null", " ")
+        .replace("2>/dev/null", " ")
+        .replace("2> /dev/null", " ")
+        .replace(">/dev/null", " ")
+        .replace("> /dev/null", " ")
+}
+
+/// A host command we can prove only reads: known inspections, plus a few scripts
+/// and substitutions whose every part is itself a known inspection.
+fn proven_read_only(command: &str) -> bool {
+    proven_read_only_at(command, 0)
+}
+
+fn proven_read_only_at(command: &str, depth: u8) -> bool {
+    if depth > 3 || command.len() > 8000 {
+        return false;
+    }
+    let low = command.to_lowercase();
+    if SECRETS.iter().any(|n| low.contains(n)) {
+        return false;
+    }
+    if ["<( ", "<(", ">(", "\\\n", "$(("].iter().any(|s| command.contains(s)) {
+        return false;
+    }
+    let exact = discard_redirects(command);
+    if unquoted(&exact.to_lowercase()).contains('>') {
+        return false;
+    }
+    let Some(flat) = flatten_substitutions(&exact, depth) else {
+        return false;
+    };
+    segments(&flat).iter().all(|segment| segment_read_only(segment.trim()))
+}
+
+/// Replaces each `$(…)` and `` `…` `` with a plain word when the inner command is
+/// itself proven read-only. Anything we cannot parse stays unproven.
+fn flatten_substitutions(command: &str, depth: u8) -> Option<String> {
+    if command.contains("${") {
+        return None;
+    }
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut quote = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if quote != Some('\'') && c == '\\' {
+            out.push(c);
+            if let Some(next) = chars.get(i + 1) {
+                out.push(*next);
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+                out.push(c);
+                i += 1;
+            }
+            Some('"') | None => {
+                if quote.is_none() && (c == '\'' || c == '"') {
+                    quote = Some(c);
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
+                if quote == Some('"') && c == '"' {
+                    quote = None;
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
+                if c == '$' && chars.get(i + 1) == Some(&'(') {
+                    let (inner, next) = take_until_paren(&chars, i + 2)?;
+                    if !proven_read_only_at(&inner, depth + 1) {
+                        return None;
+                    }
+                    out.push_str("SUBST");
+                    i = next;
+                    continue;
+                }
+                if c == '`' {
+                    let (inner, next) = take_until_backtick(&chars, i + 1)?;
+                    if !proven_read_only_at(&inner, depth + 1) {
+                        return None;
+                    }
+                    out.push_str("SUBST");
+                    i = next;
+                    continue;
+                }
+                out.push(c);
+                i += 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    quote.is_none().then_some(out)
+}
+
+fn take_until_paren(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut i = start;
+    let mut depth = 1;
+    let mut quote = None;
+    let mut inner = String::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if quote != Some('\'') && c == '\\' {
+            inner.push(c);
+            if let Some(next) = chars.get(i + 1) {
+                inner.push(*next);
+                i += 2;
+                continue;
+            }
+            return None;
+        }
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '(' => depth += 1,
+            None if c == ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((inner, i + 1));
+                }
+            }
+            _ => {}
+        }
+        inner.push(c);
+        i += 1;
+    }
+    None
+}
+
+fn take_until_backtick(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut i = start;
+    let mut inner = String::new();
+    while i < chars.len() {
+        if chars[i] == '`' {
+            return Some((inner, i + 1));
+        }
+        inner.push(chars[i]);
+        i += 1;
+    }
+    None
+}
+
+/// Words of one command, keeping a quoted script as one word.
+fn shell_words(segment: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut now = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut in_word = false;
+    for c in segment.chars() {
+        if escaped {
+            now.push(c);
+            escaped = false;
+            in_word = true;
+            continue;
+        }
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    now.push(c);
+                }
+                in_word = true;
+            }
+            Some('"') => {
+                if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    quote = None;
+                } else {
+                    now.push(c);
+                }
+                in_word = true;
+            }
+            _ => {
+                if c == '\\' {
+                    escaped = true;
+                    in_word = true;
+                } else if c == '\'' || c == '"' {
+                    quote = Some(c);
+                    in_word = true;
+                } else if c.is_whitespace() {
+                    if in_word {
+                        out.push(std::mem::take(&mut now));
+                        in_word = false;
+                    }
+                } else {
+                    now.push(c);
+                    in_word = true;
+                }
+            }
+        }
+    }
+    if quote.is_some() || escaped {
+        return None;
+    }
+    if in_word {
+        out.push(now);
+    }
+    Some(out)
+}
+
+fn skip_prefixes(words: &[String]) -> &[String] {
+    let mut i = 0;
+    while i < words.len() {
+        let t = words[i].as_str();
+        let skip = matches!(t, "sudo" | "nice" | "ionice" | "timeout" | "nohup" | "env" | "time" | "command" | "do" | "then" | "else" | "if" | "!" | "(" | "{")
+            || t.starts_with('-') && i == 0
+            || t.chars().all(|c| c.is_ascii_digit() || c == 's' || c == 'm')
+            || t.split_once('=').is_some_and(|(k, _)| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if !skip {
+            break;
+        }
+        i += 1;
+        if matches!(t, "timeout") && i < words.len() {
+            i += 1;
+        }
+        if matches!(t, "nice" | "ionice") {
+            while i < words.len() && words[i].starts_with('-') {
+                let flag = words[i].as_str();
+                i += 1;
+                if matches!(flag, "-n" | "-c") && i < words.len() {
+                    i += 1;
+                }
+            }
+        }
+    }
+    &words[i..]
+}
+
+fn python_read_only(segment: &str) -> bool {
+    let Some(words) = shell_words(segment) else { return false };
+    let words = skip_prefixes(&words);
+    let Some(first) = words.first() else { return false };
+    if !matches!(word(first).as_str(), "python" | "python3") {
+        return false;
+    }
+    let mut i = 1;
+    let mut script = None;
+    while i < words.len() {
+        let a = words[i].as_str();
+        if matches!(a, "-I" | "-B" | "-E" | "-s" | "-S" | "-u" | "-O" | "-OO" | "-q") {
+            i += 1;
+            continue;
+        }
+        if a == "-W" || a == "-X" {
+            i += 2;
+            continue;
+        }
+        if a == "-c" {
+            script = words.get(i + 1).cloned();
+            i += 2;
+            if i != words.len() {
+                return false;
+            }
+            break;
+        }
+        if let Some(rest) = a.strip_prefix("-c") {
+            if rest.is_empty() {
+                return false;
+            }
+            script = Some(rest.to_string());
+            i += 1;
+            if i != words.len() {
+                return false;
+            }
+            break;
+        }
+        return false;
+    }
+    script.is_some_and(|s| python_script_read_only(&s))
+}
+
+/// sqlite3 opened read-only, then only SELECT / read PRAGMA, printed. Anything
+/// that can write a file, start a process or hide a name is refused.
+fn python_script_read_only(script: &str) -> bool {
+    let low = script.to_lowercase();
+    if !low.contains("sqlite3") || !low.contains("mode=ro") {
+        return false;
+    }
+    const BAD: &[&str] = &[
+        "open(", "write(", "writelines", "remove(", "unlink(", "rmtree", "rename(",
+        "mkdir", "makedirs", "chmod", "chown", "subprocess", "os.system", "popen", "eval(", "exec(",
+        "compile(", "__import__", "importlib", "socket", "urllib", "requests", "http.client",
+        "shutil", "pathlib", "pickle", "ctypes", "getattr", "setattr", "globals(", "locals(",
+        "breakpoint", "input(", "os.remove", "os.unlink", "os.rename",
+        "executescript", "executemany", ".backup", "iterdump",
+    ];
+    if BAD.iter().any(|b| low.contains(b)) {
+        return false;
+    }
+    let mut saw_execute = false;
+    for sql in execute_sql(script) {
+        if !sql_read_only(&sql) {
+            return false;
+        }
+        saw_execute = true;
+    }
+    saw_execute && python_imports_ok(script)
+}
+
+fn sql_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|t| t == word)
+}
+
+fn sql_read_only(query: &str) -> bool {
+    let q = query.trim().trim_end_matches(';').trim().to_lowercase();
+    if q.is_empty() || q.contains(';') {
+        return false;
+    }
+    if ["into outfile", "into dumpfile", "for update", "load_extension", "attach "].iter().any(|w| q.contains(w)) {
+        return false;
+    }
+    let first = q.split_whitespace().next().unwrap_or("");
+    match first {
+        "select" | "explain" | "with" => {
+            !(first == "with" && ["insert", "update", "delete", "replace"].iter().any(|w| sql_word(&q, w)))
+        }
+        "pragma" => {
+            let rest = q.trim_start_matches("pragma").trim();
+            ["table_info", "table_list", "index_list", "index_info", "database_list", "query_only"]
+                .iter()
+                .any(|p| rest.starts_with(p))
+                && !rest.contains('=')
+        }
+        _ => false,
+    }
+}
+
+fn execute_sql(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let low = script.to_lowercase();
+    let mut from = 0;
+    while let Some(at) = low[from..].find(".execute") {
+        let start = from + at + ".execute".len();
+        let rest = script[start..].trim_start();
+        let Some(rest) = rest.strip_prefix('(') else {
+            out.push(String::new());
+            break;
+        };
+        let rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '\'' || *c == '"');
+        let Some(q) = quote else {
+            out.push(String::new());
+            break;
+        };
+        let body = &rest[1..];
+        let Some(end) = body.find(q) else {
+            out.push(String::new());
+            break;
+        };
+        out.push(body[..end].to_string());
+        from = start;
+    }
+    out
+}
+
+fn python_imports_ok(script: &str) -> bool {
+    const DENY: &[&str] = &[
+        "os", "subprocess", "pathlib", "shutil", "socket", "pickle", "ctypes", "importlib",
+        "builtins", "pty", "fcntl", "mmap", "tempfile", "glob", "signal", "multiprocessing",
+    ];
+    for stmt in script.split([';', '\n']) {
+        let t = stmt.trim();
+        let rest = if let Some(r) = t.strip_prefix("import ") {
+            r
+        } else if let Some(r) = t.strip_prefix("from ") {
+            r.split_whitespace().next().unwrap_or("")
+        } else {
+            continue;
+        };
+        for part in rest.split(',') {
+            let name = part
+                .trim()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .split('.')
+                .next()
+                .unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            if !matches!(name, "sqlite3" | "json" | "sys") || DENY.contains(&name) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn xargs_read_only(segment: &str) -> bool {
+    let Some(words) = shell_words(segment) else { return false };
+    let words = skip_prefixes(&words);
+    if words.first().map(|w| word(w)).as_deref() != Some("xargs") {
+        return false;
+    }
+    let mut i = 1;
+    while i < words.len() {
+        let a = words[i].as_str();
+        if !a.starts_with('-') || a == "--" {
+            break;
+        }
+        if matches!(a, "-I" | "-n" | "-L" | "-s" | "-E" | "-d" | "-a" | "-P" | "--replace" | "--max-args" | "--max-lines" | "--max-chars" | "--eof" | "--delimiter" | "--arg-file" | "--max-procs") {
+            i += 2;
+            continue;
+        }
+        if a.starts_with("-I") || a.starts_with("-n") || a.starts_with("-L") || a.starts_with("-P") || a.starts_with("-d") || a.starts_with("-a") || a.starts_with("-E") || a.starts_with("-s") || a.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        if matches!(a, "-0" | "-r" | "-t" | "-x" | "-o" | "-p" | "--null" | "--no-run-if-empty" | "--verbose" | "--exit" | "--interactive") {
+            i += 1;
+            continue;
+        }
+        return false;
+    }
+    if i >= words.len() {
+        return true;
+    }
+    let rest = words[i..].join(" ");
+    segment_read_only(&rest)
+}
+
+fn sqlite_cli_read_only(segment: &str) -> bool {
+    let Some(words) = shell_words(segment) else { return false };
+    let words = skip_prefixes(&words);
+    if words.first().map(|w| word(w)).as_deref() != Some("sqlite3") {
+        return false;
+    }
+    let mut i = 1;
+    let mut query = None;
+    while i < words.len() {
+        let a = words[i].as_str();
+        if matches!(a, "-readonly" | "-header" | "-column" | "-csv" | "-json" | "-line" | "-batch" | "-noheader") {
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') {
+            return false;
+        }
+        // database path, then the query
+        if query.is_none() && i + 1 < words.len() && !words[i + 1].starts_with('-') {
+            i += 1;
+            continue;
+        }
+        query = Some(words[i..].join(" "));
+        break;
+    }
+    query.is_some_and(|q| sql_read_only(q.trim_matches(|c| c == '\'' || c == '"')))
+}
+
+fn shell_c_read_only(segment: &str) -> bool {
+    let Some(words) = shell_words(segment) else { return false };
+    let words = skip_prefixes(&words);
+    if !matches!(words.first().map(|w| word(w)).as_deref(), Some("bash" | "sh")) {
+        return false;
+    }
+    match words.get(1).map(String::as_str) {
+        Some("-c") => words.get(2).is_some_and(|s| proven_read_only(s)) && words.len() == 3,
+        _ => false,
+    }
+}
+
 /// Checks a host command. Read-only means it can run without the owner.
 pub fn review(command: &str) -> Review {
     let low = command.to_lowercase();
@@ -446,16 +937,6 @@ pub fn review(command: &str) -> Review {
     }
     let mut risks: Vec<&'static str> = vec![];
     // Redirects that only discard output are harmless.
-    let discard = |text: &str| {
-        text.replace("2>&1", " ")
-            .replace("&>/dev/null", " ")
-            .replace("&> /dev/null", " ")
-            .replace("2>/dev/null", " ")
-            .replace("2> /dev/null", " ")
-            .replace(">/dev/null", " ")
-            .replace("> /dev/null", " ")
-    };
-    let exact = discard(command);
     let cleaned = low
         .replace("2>&1", " ")
         .replace("&>/dev/null", " ")
@@ -482,15 +963,11 @@ pub fn review(command: &str) -> Review {
     if secret {
         risks.push("may reveal passwords or keys to the AI provider");
     }
+    let read_only = proven_read_only(command);
     let opaque = ["$(", "`", "<(", ">(", "\\\n"].iter().any(|s| cleaned.contains(s));
-    if opaque && !risks.contains(&"runs a script whose effect cannot be checked in advance") {
+    if !read_only && opaque && !risks.contains(&"runs a script whose effect cannot be checked in advance") {
         risks.push("runs a script whose effect cannot be checked in advance");
     }
-    let read_only = !opaque
-        && !secret
-        && !redirects
-        && command.len() <= 8000
-        && segments(&exact).iter().all(|segment| segment_read_only(segment.trim()));
     if !read_only && ["quota", "subscription", "entitlement", "plan_id", "limits", "user_plan"].iter().any(|term| low.contains(term)) {
         risks.push("may change existing customer plans or limits. Confirm affected users and rollback before continuing");
     }
@@ -764,6 +1241,57 @@ mod tests {
             "site-switch rollback",
         ] {
             assert!(every_time(c).is_some(), "must show a card: {c}");
+        }
+    }
+    #[test]
+    fn proven_reads_run_without_asking() {
+        for c in [
+            "python3 -I -c \"import sqlite3; c=sqlite3.connect('file:/var/lib/zev/app.sqlite?mode=ro', uri=True); print(c.execute('SELECT id FROM messages').fetchall())\"",
+            "python3 -c 'import sqlite3; db=sqlite3.connect(\"file:/tmp/app.sqlite?mode=ro\", uri=True); print(db.execute(\"SELECT COUNT(*) FROM bots\").fetchone())'",
+            "sqlite3 -readonly /var/lib/zev/app.sqlite \"SELECT id FROM messages LIMIT 5\"",
+            "tail -n 20 /var/log/render.log; for f in $(find /home/zev/outputs -name '*.mp4'); do ffprobe \"$f\"; done",
+            "grep -l reel /home/zev/outputs/*.txt | xargs",
+            "grep -l reel /home/zev/outputs/*.txt | xargs cat",
+            "find /home/zev/outputs -name '*.mp4' | xargs ffprobe",
+            "find /home/zev/outputs -name '*.mp4' | xargs -n 1 stat",
+            "ls $(find /home/zev/outputs -name '*.mp4')",
+            "bash -c 'ffprobe /tmp/a.mp4'",
+            "ffprobe /tmp/a.mp4",
+        ] {
+            assert!(ro(c), "should be read-only: {c}");
+            assert_eq!(every_time(c), None, "always allow covers a proven read: {c}");
+        }
+        for c in [
+            "python3 -c \"open('/tmp/x','w').write('a')\"",
+            "python3 -c \"import sqlite3; c=sqlite3.connect('/tmp/app.sqlite'); c.execute('INSERT INTO t VALUES (1)'); c.commit()\"",
+            "python3 -c \"import sqlite3; c=sqlite3.connect('file:/tmp/app.sqlite?mode=ro', uri=True); c.execute('DELETE FROM messages')\"",
+            "python3 -c \"import os; os.remove('/tmp/x')\"",
+            "python3 -c 'print(1)'",
+            "grep secret /tmp/list | xargs rm",
+            "find /home/zev/outputs -name '*.mp4' | xargs rm -f",
+            "find /home/zev/outputs -name '*.mp4' -delete",
+            "find /home/zev/outputs -name '*.mp4' -exec rm {} +",
+            "echo hi > /tmp/x",
+            "ffprobe /tmp/a.mp4 > /tmp/out.txt",
+            "tail $(rm -rf /tmp/x)",
+            "bash -c 'rm -rf /tmp/x'",
+            "sqlite3 /tmp/app.sqlite \"DELETE FROM messages\"",
+            "cat /home/zev/app/.env",
+            "python3 -c \"import sqlite3; print(open('/home/zev/.env').read())\"",
+            "python3 -c \"import sqlite3; c=sqlite3.connect('file:/tmp/app.sqlite?mode=ro', uri=True); c.execute('SELECT 1'); c.executescript('DELETE FROM messages')\"",
+        ] {
+            assert!(!ro(c), "must not pass as read-only: {c}");
+        }
+        for c in [
+            "python3 -c \"open('/tmp/x','w').write('a')\"",
+            "grep secret /tmp/list | xargs rm",
+            "find /home/zev/outputs -name '*.mp4' | xargs rm -f",
+            "find /home/zev/outputs -name '*.mp4' -delete",
+            "find /home/zev/outputs -name '*.mp4' -exec rm {} +",
+            "python3 -c 'print(1)'",
+            "bash -c 'rm -rf /tmp/x'",
+        ] {
+            assert!(every_time(c).is_some(), "must still ask every time: {c}");
         }
     }
     #[test]

@@ -9,7 +9,8 @@ Date: 2026-12-24. Changes ADR 0012 and ADR 0049.
 - Some commands show a card every time, whatever the setting: wiping a disk, database changes,
   secrets, turning the server off, access to the server, scripts whose effect cannot be read, and
   changing or deleting a site, its data, a backup or a system folder. `every_time` in
-  `server_guard.rs` holds the rules. What it cannot read counts as the worst.
+  `server_guard.rs` holds the rules. What it cannot read counts as the worst. A script or
+  substitution we can prove only reads is not in that list (ADR 0064).
 - More inspections are known to be read-only: with a lower priority, in a plain loop, or with
   quoted `|` and `;`. They need no approval.
 - Several approvals in a row are one tag in the chat.

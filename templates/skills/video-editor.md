@@ -3,7 +3,7 @@
 > Making short vertical videos (reels, Shorts, TikTok) and product tutorials for the owner's brands: script to shot list, screen recordings, motion graphics or AI clips, a voice with the time of every word, word-timed captions, music and the render. Read before any video work.
 
 ## Inputs
-A script or an idea from the owner or a teammate, the brand, the language and the voice. Ask once for what is missing, in one message. Look, voice, voice speed, music and language are the owner's choice: never assume them, and save the answers in memory.
+A script or an idea from the owner or a teammate, the brand, the language and the voice. Ask once for what is missing, in one message, and only if the chat and memory do not already answer it. Look, voice, voice speed, music and language are the owner's choice: never assume them, and save the answers in memory. When the owner asked for several videos, work on the others while one renders; do not wait for a review of the first.
 
 ## Steps
 1. Shot list: each shot with its seconds, picture, on-screen text and voice line. Short videos usually run 20 to 45 s in 5 to 10 shots, and the first 2 s decide whether people stay.
@@ -17,7 +17,7 @@ A script or an idea from the owner or a teammate, the brand, the language and th
 7. Check: ffprobe (duration, size under 100 MB), view a few frames (extract with ffmpeg -ss … -frames:v 1 and view_image); pick frames at the times voice_timings gives for key words and check the caption on screen says that word.
 8. Copy the MP4 and a JPG cover to /workspace/content-factory/reels/<slug>/ with the file tool. A bot that asked gets the path and length. The owner gets the video with share (it plays in the chat) and a short text like "The video is ready, I sent it above." plus at most one thing to keep in mind. Never send them paths, specs or a scene list unless they ask.
 
-The server may have little RAM: never run two renders at once, keep clips short, delete large temporary files in /outputs when done.
+The server may have little RAM: never run two renders at once, keep clips short, delete large temporary files in /outputs when done. Other videos' scripts, recordings and checks can go on while one render runs.
 
 ## Screen recordings (tutorials and product proof)
 A tutorial or "screen recording" request means a real recording of you using the product, then edited.

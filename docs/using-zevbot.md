@@ -119,7 +119,7 @@ A job sends that project's files to Google. Keys, `.env` files and the rest of t
 
 ## 9. Asking you first
 
-With `ZEV_ENFORCE_ACTIONS=on`, every action is checked, and one that needs your word shows as a card in the chat. In **Settings → Permissions** you choose per kind of action: always ask, always allow or always deny.
+With `ZEV_ENFORCE_ACTIONS=on`, every action is checked, and one that needs your word shows as a card in the chat. In **Settings → Permissions** you choose per kind of action: always ask, always allow or always deny. A command that only reads, such as a read-only database query or `ffprobe`, runs without a card. After a restart, safe unfinished work (a render, a check, a draft) continues by itself; a send, payment, publish or deploy still waits for you.
 
 ## Start again, move, back up
 
