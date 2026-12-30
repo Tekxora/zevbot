@@ -35,23 +35,59 @@ impl SampledFrame {
     }
 }
 
-/// Decodes `path` to RGB frames at `fps` samples per second, optionally scaled to `scale`.
-pub async fn sample_frames(
+/// Largest RGB frame kept in botd at once. 4K is ~24 MiB; bigger sources are scaled down.
+const MAX_FRAME_BYTES: usize = 48 * 1024 * 1024;
+/// Jump-back keeps one small signature per sampled frame. Caps a multi-hour scan.
+const MAX_JUMP_SAMPLES: usize = 24_000;
+
+fn even_dim(n: usize) -> usize {
+    n.max(2) & !1
+}
+
+/// Native size, or a smaller even size when one RGB frame would exceed `MAX_FRAME_BYTES`.
+fn fit_frame_size(w: usize, h: usize) -> (usize, usize, bool) {
+    let bytes = w.saturating_mul(h).saturating_mul(3);
+    if bytes <= MAX_FRAME_BYTES || w == 0 || h == 0 {
+        return (w, h, false);
+    }
+    let scale = (MAX_FRAME_BYTES as f64 / bytes as f64).sqrt();
+    let nw = even_dim(((w as f64) * scale).floor() as usize);
+    let nh = even_dim(((h as f64) * scale).floor() as usize);
+    (nw, nh, true)
+}
+
+/// Decodes `path` one RGB frame at a time. The callback must not keep the frame:
+/// a 1080p sample is ~6 MiB, and holding every sample of a minutes-long video fills RAM.
+pub async fn for_each_frame<F>(
     path: &Path,
     fps: f64,
     scale: Option<(usize, usize)>,
     start_sec: Option<f64>,
     duration_sec: Option<f64>,
-) -> Result<Vec<SampledFrame>, String> {
-    let (w, h) = match scale {
-        Some(s) => s,
+    mut on_frame: F,
+) -> Result<usize, String>
+where
+    F: FnMut(SampledFrame) -> bool,
+{
+    if !(fps.is_finite() && fps > 0.0) {
+        return Err("invalid sample rate".into());
+    }
+    let (w, h, scaled) = match scale {
+        Some((sw, sh)) => {
+            let (fw, fh, fit) = fit_frame_size(sw, sh);
+            (fw, fh, fit || (fw, fh) != (sw, sh))
+        }
         None => {
             let meta = crate::video_qa::probe_video(path).await?;
-            (meta.width as usize, meta.height as usize)
+            fit_frame_size(meta.width as usize, meta.height as usize)
         }
     };
     if w == 0 || h == 0 {
         return Err("empty frame size".into());
+    }
+    let frame_len = w.saturating_mul(h).saturating_mul(3);
+    if frame_len == 0 || frame_len > MAX_FRAME_BYTES {
+        return Err("decoded frame is too large".into());
     }
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-nostdin", "-v", "error"]);
@@ -62,17 +98,19 @@ pub async fn sample_frames(
     if let Some(d) = duration_sec {
         cmd.args(["-t", &format!("{:.3}", d.max(0.05))]);
     }
-    let vf = match scale {
-        Some((sw, sh)) => format!("fps={fps},scale={sw}:{sh}:flags=area"),
-        None => format!("fps={fps}"),
+    let vf = if scale.is_some() || scaled {
+        format!("fps={fps},scale={w}:{h}:flags=area")
+    } else {
+        format!("fps={fps}")
     };
     cmd.args(["-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
-    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("ffmpeg spawn failed: {e}"))?;
     let mut out = child.stdout.take().ok_or("no ffmpeg stdout")?;
-    let frame_len = w * h * 3;
-    let mut frames = Vec::new();
     let offset = start_sec.unwrap_or(0.0).max(0.0);
+    let mut count = 0usize;
     loop {
         let mut buf = vec![0u8; frame_len];
         let mut read = 0usize;
@@ -80,22 +118,29 @@ pub async fn sample_frames(
             match out.read(&mut buf[read..]).await {
                 Ok(0) => break,
                 Ok(n) => read += n,
-                Err(e) => return Err(format!("ffmpeg read failed: {e}")),
+                Err(e) => {
+                    let _ = child.kill().await;
+                    return Err(format!("ffmpeg read failed: {e}"));
+                }
             }
         }
         if read < frame_len {
             break;
         }
-        let idx = frames.len() as f64;
-        frames.push(SampledFrame {
-            at_sec: offset + idx / fps,
+        let keep_going = on_frame(SampledFrame {
+            at_sec: offset + (count as f64) / fps,
             w,
             h,
             rgb: buf,
         });
+        count += 1;
+        if !keep_going {
+            let _ = child.kill().await;
+            break;
+        }
     }
     let _ = child.wait().await;
-    Ok(frames)
+    Ok(count)
 }
 
 fn compress_runs(times: &[f64], max_gap: f64) -> Vec<(f64, f64)> {
@@ -220,15 +265,18 @@ pub fn recording_bottom_text_cut(f: &SampledFrame) -> bool {
 /// Runs the bottom-cut check over an assembled video. Returns advisory strings.
 pub async fn bottom_cut_advisories(path: &Path) -> Vec<String> {
     let fps = 4.0;
-    let frames = match sample_frames(path, fps, None, None, None).await {
-        Ok(f) => f,
-        Err(_) => return Vec::new(),
-    };
-    let hits: Vec<f64> = frames
-        .iter()
-        .filter(|f| bottom_text_cut(f).is_some())
-        .map(|f| f.at_sec)
-        .collect();
+    let mut hits: Vec<f64> = Vec::new();
+    if for_each_frame(path, fps, None, None, None, |f| {
+        if bottom_text_cut(&f).is_some() {
+            hits.push(f.at_sec);
+        }
+        true
+    })
+    .await
+    .is_err()
+    {
+        return Vec::new();
+    }
     compress_runs(&hits, 0.6)
         .into_iter()
         .filter(|(a, b)| b - a >= 0.2)
@@ -242,12 +290,15 @@ pub async fn bottom_cut_advisories(path: &Path) -> Vec<String> {
 
 /// Checks a source recording for UI text cut by the very bottom of the recorded screen.
 pub async fn recording_bottom_cut_advisory(path: &Path, display: &str, start: f64, dur: f64) -> Option<String> {
-    let frames = sample_frames(path, 2.0, None, Some(start), Some(dur)).await.ok()?;
-    let hits: Vec<f64> = frames
-        .iter()
-        .filter(|f| recording_bottom_text_cut(f))
-        .map(|f| f.at_sec)
-        .collect();
+    let mut hits: Vec<f64> = Vec::new();
+    for_each_frame(path, 2.0, None, Some(start), Some(dur), |f| {
+        if recording_bottom_text_cut(&f) {
+            hits.push(f.at_sec);
+        }
+        true
+    })
+    .await
+    .ok()?;
     if hits.len() < 2 {
         return None;
     }
@@ -271,15 +322,14 @@ fn sig_dist(a: &[u8], b: &[u8]) -> f64 {
 
 /// Detects a screen that returns to an earlier view after a different view was shown in between
 /// (A -> B -> A) within `max_gap_sec`. Returns (first run, middle, return run) time ranges.
-pub fn screen_jump_backs(frames: &[SampledFrame], max_gap_sec: f64) -> Vec<((f64, f64), (f64, f64), (f64, f64))> {
-    if frames.len() < 6 {
+pub fn screen_jump_backs(times: &[f64], sigs: &[Vec<u8>], max_gap_sec: f64) -> Vec<((f64, f64), (f64, f64), (f64, f64))> {
+    if times.len() < 6 || times.len() != sigs.len() {
         return Vec::new();
     }
-    let sigs: Vec<Vec<u8>> = frames.iter().map(sig).collect();
     // Assign states.
     let mut reps: Vec<Vec<u8>> = Vec::new();
-    let mut state: Vec<usize> = Vec::with_capacity(frames.len());
-    for s in &sigs {
+    let mut state: Vec<usize> = Vec::with_capacity(sigs.len());
+    for s in sigs {
         let mut found = None;
         for (i, r) in reps.iter().enumerate() {
             if sig_dist(s, r) < 1.6 {
@@ -313,29 +363,29 @@ pub fn screen_jump_backs(frames: &[SampledFrame], max_gap_sec: f64) -> Vec<((f64
             if runs[j].0 != r.0 || k - j < 2 {
                 continue;
             }
-            let gap = frames[r.1].at_sec - frames[runs[j].2].at_sec;
+            let gap = times[r.1] - times[runs[j].2];
             if gap > max_gap_sec {
                 break;
             }
-            let first_len = frames[runs[j].2].at_sec - frames[runs[j].1].at_sec;
-            let ret_len = frames[r.2].at_sec - frames[r.1].at_sec;
+            let first_len = times[runs[j].2] - times[runs[j].1];
+            let ret_len = times[r.2] - times[r.1];
             if first_len < 0.7 || ret_len < 0.7 {
                 continue;
             }
             // Middle must contain a clearly different view that lasts >= 0.7s.
             let mid_ok = runs[j + 1..k].iter().any(|m| {
-                frames[m.2].at_sec - frames[m.1].at_sec >= 0.7
+                times[m.2] - times[m.1] >= 0.7
                     && sig_dist(&reps[m.0], &reps[r.0]) > 3.0
             });
             if !mid_ok {
                 continue;
             }
-            let mid_start = frames[runs[j].2 + 1].at_sec;
-            let mid_end = frames[r.1.saturating_sub(1)].at_sec;
+            let mid_start = times[runs[j].2 + 1];
+            let mid_end = times[r.1.saturating_sub(1)];
             out.push((
-                (frames[runs[j].1].at_sec, frames[runs[j].2].at_sec),
+                (times[runs[j].1], times[runs[j].2]),
                 (mid_start, mid_end),
-                (frames[r.1].at_sec, frames[r.2].at_sec),
+                (times[r.1], times[r.2]),
             ));
             break;
         }
@@ -344,11 +394,19 @@ pub fn screen_jump_backs(frames: &[SampledFrame], max_gap_sec: f64) -> Vec<((f64
 }
 
 pub async fn jump_back_advisories(path: &Path) -> Vec<String> {
-    let frames = match sample_frames(path, 4.0, Some((96, 54)), None, None).await {
-        Ok(f) => f,
-        Err(_) => return Vec::new(),
-    };
-    screen_jump_backs(&frames, 8.0)
+    let mut times = Vec::new();
+    let mut sigs = Vec::new();
+    if for_each_frame(path, 4.0, Some((96, 54)), None, None, |f| {
+        times.push(f.at_sec);
+        sigs.push(sig(&f));
+        times.len() < MAX_JUMP_SAMPLES
+    })
+    .await
+    .is_err()
+    {
+        return Vec::new();
+    }
+    screen_jump_backs(&times, &sigs, 8.0)
         .into_iter()
         .map(|(a, m, r)| {
             format!(
@@ -427,8 +485,13 @@ pub fn typing_profile(samples: &[(f64, usize)]) -> TypingProfile {
 
 /// Checks one typing segment range of an assembled video (output timeline seconds).
 pub async fn typing_advisory_for_range(path: &Path, seg_name: &str, start: f64, dur: f64) -> Option<String> {
-    let frames = sample_frames(path, 10.0, None, Some(start), Some(dur)).await.ok()?;
-    let samples: Vec<(f64, usize)> = frames.iter().map(|f| (f.at_sec, lower_band_dark(f))).collect();
+    let mut samples: Vec<(f64, usize)> = Vec::new();
+    for_each_frame(path, 10.0, None, Some(start), Some(dur), |f| {
+        samples.push((f.at_sec, lower_band_dark(&f)));
+        true
+    })
+    .await
+    .ok()?;
     let p = typing_profile(&samples);
     if p.first_text_sec.is_some() && p.jumps <= 1 {
         return Some(format!(
@@ -444,8 +507,13 @@ pub async fn typing_advisory_for_range(path: &Path, seg_name: &str, start: f64, 
 pub async fn recording_typing_advisory(path: &Path, display: &str, type_start: f64, type_end: f64) -> Option<String> {
     let s = (type_start - 1.0).max(0.0);
     let d = (type_end - s) + 0.6;
-    let frames = sample_frames(path, 5.0, None, Some(s), Some(d)).await.ok()?;
-    let samples: Vec<(f64, usize)> = frames.iter().map(|f| (f.at_sec, lower_band_dark(f))).collect();
+    let mut samples: Vec<(f64, usize)> = Vec::new();
+    for_each_frame(path, 5.0, None, Some(s), Some(d), |f| {
+        samples.push((f.at_sec, lower_band_dark(&f)));
+        true
+    })
+    .await
+    .ok()?;
     let p = typing_profile(&samples);
     let first = p.first_text_sec?;
     if p.jumps <= 1 && first >= type_end - 0.3 {
@@ -459,6 +527,90 @@ pub async fn recording_typing_advisory(path: &Path, display: &str, type_start: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rss_kb() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn start_rss_peak() -> (
+        u64,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let before = rss_kb();
+        let peak = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(before));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peak_t = peak.clone();
+        let stop_t = stop.clone();
+        let sampler = std::thread::spawn(move || {
+            while !stop_t.load(std::sync::atomic::Ordering::Relaxed) {
+                peak_t.fetch_max(rss_kb(), std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        });
+        (before, peak, stop, sampler)
+    }
+
+    #[test]
+    fn oversized_frames_are_scaled_under_the_byte_cap() {
+        let (w, h, scaled) = fit_frame_size(1920, 1080);
+        assert!(!scaled);
+        assert_eq!((w, h), (1920, 1080));
+        let (w, h, scaled) = fit_frame_size(7680, 4320);
+        assert!(scaled);
+        assert!(w * h * 3 <= MAX_FRAME_BYTES, "{w}x{h}");
+        assert_eq!(w % 2, 0);
+        assert_eq!(h % 2, 0);
+    }
+
+    #[tokio::test]
+    async fn bottom_cut_on_1080p_video_keeps_memory_bounded() {
+        if !crate::screen::on_path("ffmpeg") || !crate::screen::on_path("ffprobe") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zev-vmem-{}", crate::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("sample1080.mp4");
+        let st = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=12",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let unbounded = 12.0 * 4.0 * 1920.0 * 1080.0 * 3.0;
+        assert!(
+            unbounded > 200.0 * 1024.0 * 1024.0,
+            "fixture must be large enough to show the old retain-all blowup"
+        );
+
+        let (before, peak, stop, sampler) = start_rss_peak();
+        let _bottom = bottom_cut_advisories(&video).await;
+        let _jumps = jump_back_advisories(&video).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = sampler.join();
+        let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+        let delta_mb = (peak.saturating_sub(before) as f64) / 1024.0;
+        eprintln!(
+            "MEM visual_checks rss_before_kb={before} rss_peak_kb={peak} delta_peak_mb={delta_mb:.1} unbounded_retain_mb={:.1}",
+            unbounded / 1024.0 / 1024.0
+        );
+        assert!(
+            delta_mb < 80.0,
+            "visual checks grew RSS by {delta_mb:.1} MiB; decoded 1080p frames must be streamed, not kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn typing_profile_distinguishes_progressive_from_instant() {

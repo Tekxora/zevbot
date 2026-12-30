@@ -797,12 +797,22 @@ async fn creator_info(token: &str) -> Result<Value, String> {
     Ok(v["data"].clone())
 }
 
-async fn upload_chunks(url: &str, bytes: &[u8], mime: &str, chunk: u64) -> Result<(), String> {
-    let size = bytes.len() as u64;
+async fn upload_chunks(url: &str, path: &Path, mime: &str, chunk: u64, size: u64) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| "Cannot read video file")?;
     let mut start = 0u64;
     while start < size {
         let end = (start + chunk).min(size);
-        let slice = bytes[start as usize..end as usize].to_vec();
+        let len = (end - start) as usize;
+        let mut slice = vec![0u8; len];
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(|_| "Cannot read video file")?;
+        file.read_exact(&mut slice)
+            .await
+            .map_err(|_| "Cannot read video file")?;
         let put = client()?
             .put(url)
             .header(header::CONTENT_TYPE, mime)
@@ -992,16 +1002,17 @@ pub async fn publish_with_settings(
             let Some(path) = resolve_local(app, video) else {
                 return Outcome::Browser(format!("Could not find the video file {video}"));
             };
-            let bytes = match tokio::fs::read(&path).await {
-                Ok(b) => b,
+            let size = match tokio::fs::metadata(&path).await {
+                Ok(m) if m.is_file() => m.len(),
+                Ok(_) => return Outcome::Failed("Video path is not a file".into()),
                 Err(e) => return Outcome::Failed(format!("Cannot read video file: {e}")),
             };
-            let (chunk, count) = chunk_plan(bytes.len() as u64);
+            let (chunk, count) = chunk_plan(size);
             let body = json!({
                 "post_info": post_info,
                 "source_info": {
                     "source": "FILE_UPLOAD",
-                    "video_size": bytes.len(),
+                    "video_size": size,
                     "chunk_size": chunk,
                     "total_chunk_count": count
                 }
@@ -1013,7 +1024,7 @@ pub async fn publish_with_settings(
                     if publish_id.is_empty() || upload.is_empty() {
                         return Outcome::Failed("TikTok did not return an upload URL".into());
                     }
-                    if let Err(why) = upload_chunks(&upload, &bytes, mime_of(video), chunk).await {
+                    if let Err(why) = upload_chunks(&upload, &path, mime_of(video), chunk, size).await {
                         return Outcome::Failed(why);
                     }
                     return finish_publish(&creds, &publish_id).await;

@@ -14,8 +14,70 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::{Duration, SystemTime};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+
+/// Largest stdout or stderr kept from one ffmpeg/ffprobe call. The rest is drained
+/// so the child cannot fill the pipe, and a runaway log cannot take down botd.
+const MAX_FFMPEG_CAPTURE: usize = 2 * 1024 * 1024;
+
+fn push_tail(buf: &mut Vec<u8>, chunk: &[u8], max: usize) {
+    buf.extend_from_slice(chunk);
+    if buf.len() > max {
+        let drop = buf.len() - max;
+        buf.drain(..drop);
+    }
+}
+
+async fn read_tail(mut pipe: impl tokio::io::AsyncRead + Unpin, max: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => push_tail(&mut kept, &buf[..n], max),
+        }
+    }
+    kept
+}
+
+trait RunCapped {
+    async fn run_capped(&mut self) -> std::io::Result<std::process::Output>;
+}
+
+impl RunCapped for Command {
+    async fn run_capped(&mut self) -> std::io::Result<std::process::Output> {
+        capped_output(self).await
+    }
+}
+
+/// Like `Command::output`, but keeps only the last `MAX_FFMPEG_CAPTURE` bytes of each pipe.
+pub async fn capped_output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        match stdout {
+            Some(p) => read_tail(p, MAX_FFMPEG_CAPTURE).await,
+            None => Vec::new(),
+        }
+    });
+    let err_task = tokio::spawn(async move {
+        match stderr {
+            Some(p) => read_tail(p, MAX_FFMPEG_CAPTURE).await,
+            None => Vec::new(),
+        }
+    });
+    let status = child.wait().await?;
+    Ok(std::process::Output {
+        status,
+        stdout: out_task.await.unwrap_or_default(),
+        stderr: err_task.await.unwrap_or_default(),
+    })
+}
 
 pub const DEFAULT_TARGET_LUFS: f64 = -14.0;
 pub const DEFAULT_STATIC_THRESHOLD_SEC: f64 = 2.0;
@@ -378,7 +440,7 @@ pub async fn probe_video(path: &Path) -> Result<VideoMeta, String> {
             "json",
         ])
         .arg(path)
-        .output()
+        .run_capped()
         .await
         .map_err(|e| format!("ffprobe failed to start: {e}"))?;
     if !out.status.success() {
@@ -449,7 +511,7 @@ async fn measure_loudness(path: &Path) -> (Option<f64>, Option<f64>) {
         .args(["-nostdin", "-v", "info", "-i"])
         .arg(path)
         .args(["-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])
-        .output()
+        .run_capped()
         .await;
     match out {
         Ok(o) => parse_ebur128(&String::from_utf8_lossy(&o.stderr)),
@@ -608,7 +670,7 @@ async fn detect_trailing_silence(path: &Path, duration: f64) -> Option<f64> {
             "null",
             "-",
         ])
-        .output()
+        .run_capped()
         .await
         .ok()?;
     parse_trailing_silence(&String::from_utf8_lossy(&out.stderr), window)
@@ -626,7 +688,7 @@ async fn detect_audio_spikes(path: &Path) -> Vec<AudioSpike> {
             "null",
             "-",
         ])
-        .output()
+        .run_capped()
         .await;
     match out {
         Ok(o) => parse_audio_rms_spikes(&String::from_utf8_lossy(&o.stdout)),
@@ -640,7 +702,7 @@ async fn detect_static_segments(path: &Path, threshold_sec: f64, duration: f64) 
         .args(["-nostdin", "-v", "info", "-i"])
         .arg(path)
         .args(["-an", "-vf", &filter, "-f", "null", "-"])
-        .output()
+        .run_capped()
         .await;
     match out {
         Ok(o) => parse_freezedetect(&String::from_utf8_lossy(&o.stderr), duration),
@@ -722,7 +784,7 @@ async fn detect_frame_anomalies(path: &Path, duration: f64) -> Vec<FrameAnomaly>
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args(["-an", "-vf", &vf, "-f", "null", "-"])
-        .output()
+        .run_capped()
         .await;
     match out {
         Ok(o) => parse_signalstats(&String::from_utf8_lossy(&o.stdout)),
@@ -757,7 +819,7 @@ async fn generate_contact_sheet(
         .arg(video)
         .args(["-an", "-vf", &vf, "-frames:v", "1", "-q:v", "3"])
         .arg(out_jpg)
-        .output()
+        .run_capped()
         .await
         .map_err(|e| format!("ffmpeg contact sheet failed to start: {e}"))?;
     if !out.status.success() {
@@ -767,7 +829,7 @@ async fn generate_contact_sheet(
             .arg(video)
             .args(["-an", "-vf", &vf_plain, "-frames:v", "1", "-q:v", "3"])
             .arg(out_jpg)
-            .output()
+            .run_capped()
             .await
             .map_err(|e| format!("ffmpeg contact sheet fallback failed: {e}"))?;
         if !out2.status.success() {
@@ -865,7 +927,7 @@ async fn generate_vo_beat_contact_sheet(
     let out = cmd
         .args(["-filter_complex", &graph, "-map", "[sheet]", "-frames:v", "1", "-q:v", "2"])
         .arg(out_jpg)
-        .output()
+        .run_capped()
         .await
         .map_err(|e| format!("ffmpeg beat sheet failed to start: {e}"))?;
     if !out.status.success() {
@@ -911,7 +973,7 @@ async fn detect_frame_edge_clipping(frame_jpg: &Path) -> Option<&'static str> {
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(frame_jpg)
             .args(["-vf", crop, "-f", "null", "-"])
-            .output()
+            .run_capped()
             .await
             .ok();
         if let Some(o) = out {
@@ -962,7 +1024,7 @@ async fn detect_non_full_frame_margin(frame_jpg: &Path) -> Option<&'static str> 
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(frame_jpg)
             .args(["-vf", crop, "-f", "null", "-"])
-            .output()
+            .run_capped()
             .await
             .ok();
         if let Some(o) = out {
@@ -1003,7 +1065,7 @@ async fn extract_highres_frames(
                 "2",
             ])
             .arg(&host)
-            .output()
+            .run_capped()
             .await
             .is_ok_and(|o| o.status.success() && host.is_file());
         if ok {
@@ -1686,5 +1748,84 @@ lavfi.astats.Overall.RMS_level=-9.5
 
         let cap = format_beat_caption(84.96, "No code, no setup fees!");
         assert!(cap.starts_with("[01\\:25] No code"), "{cap}");
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_capture_keeps_the_tail_and_bounds_memory() {
+        let mut cmd = Command::new("python3");
+        cmd.args([
+            "-c",
+            "import sys; sys.stdout.write('H'* (3*1024*1024) + 'STDOUT_TAIL'); sys.stderr.write('E'* (3*1024*1024) + 'STDERR_TAIL')",
+        ]);
+        let out = capped_output(&mut cmd).await.unwrap();
+        assert!(out.status.success());
+        assert!(out.stdout.len() <= MAX_FFMPEG_CAPTURE, "{}", out.stdout.len());
+        assert!(out.stderr.len() <= MAX_FFMPEG_CAPTURE, "{}", out.stderr.len());
+        assert!(String::from_utf8_lossy(&out.stdout).ends_with("STDOUT_TAIL"));
+        assert!(String::from_utf8_lossy(&out.stderr).ends_with("STDERR_TAIL"));
+    }
+
+    fn rss_kb() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn video_inspect_on_1080p_keeps_botd_memory_bounded() {
+        if !crate::screen::on_path("ffmpeg") || !crate::screen::on_path("ffprobe") {
+            return;
+        }
+        let (app, bot, dir) = fixture();
+        let out_dir = app.cfg.data_dir.join("outputs").join(&bot);
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let video = out_dir.join("final1080.mp4");
+        let st = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=12",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let before = rss_kb();
+        let peak = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(before));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peak_t = peak.clone();
+        let stop_t = stop.clone();
+        let sampler = std::thread::spawn(move || {
+            while !stop_t.load(std::sync::atomic::Ordering::Relaxed) {
+                peak_t.fetch_max(rss_kb(), std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        });
+        let mut images = Vec::new();
+        let res = inspect_video_file(
+            &app, &bot, &video, "/outputs/final1080.mp4", None, -14.0, 2.0, false, true, None, &mut images,
+        )
+        .await
+        .unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = sampler.join();
+        let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+        let delta_mb = (peak.saturating_sub(before) as f64) / 1024.0;
+        let unbounded_mb = 12.0 * 4.0 * 1920.0 * 1080.0 * 3.0 / 1024.0 / 1024.0;
+        eprintln!(
+            "MEM video_inspect rss_before_kb={before} rss_peak_kb={peak} delta_peak_mb={delta_mb:.1} unbounded_retain_mb={unbounded_mb:.1} passed={}",
+            res["passed"]
+        );
+        assert!(
+            delta_mb < 120.0,
+            "video_inspect grew botd RSS by {delta_mb:.1} MiB; a 12s 1080p inspect must stay bounded"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
