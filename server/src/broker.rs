@@ -293,8 +293,8 @@ fn investigate_tool() -> Value {
 fn job_tool() -> Value {
     function(
         "job",
-        "Run a long build, test suite, install or typecheck in the background of your computer while you keep working. start runs command (in cwd, default /workspace) and returns an id at once; you are told automatically, with the end of its log, when it finishes. status shows whether it is running and the end of its log; give wait (seconds, up to 600) to block until it ends, which returns the moment it does: this is the only way to wait, never sleep in the shell. Use start for anything that takes more than about a minute (every build, full test suite or install), then do other independent work in the same responses, and call status with wait when the result is the next thing you need. One heavy build at a time; .next and other build caches are kept so rebuilds are incremental. Jobs end when this computer stops.",
-        json!({"operation":{"type":"string","enum":["start","status"]},"command":{"type":"string"},"cwd":{"type":"string"},"label":{"type":"string","description":"A few words, e.g. dashboard build."},"id":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":600}}),
+        "Run a long build, test suite, install or typecheck in the background of your computer while you keep working. start runs command (in cwd, default /workspace) and returns an id at once; you are told automatically, with the end of its log, when it finishes. status shows whether it is running and the end of its log; give wait (seconds, up to 600) to block until it ends, which returns the moment it does: this is the only way to wait, never sleep in the shell. Use start for anything that takes more than about a minute (every build, full test suite or install), then do other independent work in the same responses, and call status with wait when the result is the next thing you need. One heavy build at a time; .next and other build caches are kept so rebuilds are incremental. Jobs end when this computer stops. For a sandboxed skill test that must call Claude, set claudeRelay: the owner's Claude login stays outside the sandbox.",
+        json!({"operation":{"type":"string","enum":["start","status"]},"command":{"type":"string"},"cwd":{"type":"string"},"label":{"type":"string","description":"A few words, e.g. dashboard build."},"id":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":600},"claudeRelay":{"type":"boolean","description":"With start: let this job call Claude through the local relay. Leave it out otherwise."}}),
         &["operation"],
     )
 }
@@ -547,7 +547,7 @@ pub(crate) fn tools_for(bot: &Bot) -> Vec<Value> {
     if bot_has_server_admin(bot) {
         list.push(function(
             "server_shell",
-            "Run a bash command as root on the host server itself, outside your sandbox: all sites, services, databases and files. Expensive: it can need the owner's approval, so for a bug in code read the repository first and never use it to look for data or env files the code can explain. Read-only inspection runs at once, including a proven read-only Python SQLite query, ffprobe, and xargs into a read-only tool. Any command that could change, restart or delete anything, or that cannot be proven read-only, follows the owner's server-change setting: always allow runs an ordinary change, and a card still appears for what cannot be undone. When they already told you in chat to deploy this work, pass their words as owner_permission: ordinary deploy steps then run without a card, while anything that deletes or overwrites data still shows one. Before a risky or destructive command, explain in chat what it changes, what could break and how to undo it. Keep one action per command so the owner approves exactly what runs. Never print secrets from config or env files. Long commands (deploys, installs, builds) run in the background after approval: you get a job id at once, keep doing independent work, and the owner's status questions show the deploy's live step; it keeps running if the run stops.",
+            "Run a bash command as root on the host server itself, outside your sandbox: all sites, services, databases and files. Expensive: it can need the owner's approval, so for a bug in code read the repository first and never use it to look for data or env files the code can explain. Read-only inspection runs at once, including a proven read-only Python SQLite query, ffprobe, xargs into a read-only tool, a search whose pattern names a token, and sed that only prints or redacts to stdout. Any command that could change, restart or delete anything, or that cannot be proven read-only, follows the owner's server-change setting: always allow runs an ordinary change, and a card still appears for what cannot be undone. When they already told you in chat to deploy this work, pass their words as owner_permission: ordinary deploy steps then run without a card, while anything that deletes or overwrites data still shows one. Before a risky or destructive command, explain in chat what it changes, what could break and how to undo it. Keep one action per command so the owner approves exactly what runs. Never print secrets from config or env files. Long commands (deploys, installs, builds) run in the background after approval: you get a job id at once, keep doing independent work, and the owner's status questions show the deploy's live step; it keeps running if the run stops.",
             json!({"command":{"type":"string"},"reason":{"type":"string","description":"The owner's instruction this carries out, in one line."},"seconds":{"type":"integer","minimum":1,"maximum":3600},"background":{"type":"boolean","description":"Run it as a background job and get an id at once (job status with wait for the result). Deploys, installs and builds always run in the background."},"owner_permission":{"type":"string","description":"Only when the owner already told you in chat to deploy, push, merge or go live after this work: their exact words, copied from their message. ZevBot checks them and then runs ordinary deploy steps without an approval card. Leave it out when they said nothing about it, or said to ask first."}}),
             &["command", "reason"],
         ));
@@ -578,8 +578,8 @@ fn tools() -> Vec<Value> {
     ));
     list.push(function(
         "job",
-        "Run a long build, test suite, install or typecheck in the background of your computer while you keep working. start runs command (in cwd, default /workspace) and returns an id at once; you are told automatically, with the end of its log, when it finishes. status shows whether it is running and the end of its log; give wait (seconds, up to 600) to block until it ends, which returns the moment it does: this is the only way to wait, never sleep in the shell. Use start for anything that takes more than about a minute (every build, full test suite or install), then do other independent work in the same responses, and call status with wait when the result is the next thing you need. One heavy build at a time; .next and other build caches are kept so rebuilds are incremental. Jobs end when this computer stops.",
-        json!({"operation":{"type":"string","enum":["start","status"]},"command":{"type":"string"},"cwd":{"type":"string"},"label":{"type":"string","description":"A few words, e.g. dashboard build."},"id":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":600}}),
+        "Run a long build, test suite, install or typecheck in the background of your computer while you keep working. start runs command (in cwd, default /workspace) and returns an id at once; you are told automatically, with the end of its log, when it finishes. status shows whether it is running and the end of its log; give wait (seconds, up to 600) to block until it ends, which returns the moment it does: this is the only way to wait, never sleep in the shell. Use start for anything that takes more than about a minute (every build, full test suite or install), then do other independent work in the same responses, and call status with wait when the result is the next thing you need. One heavy build at a time; .next and other build caches are kept so rebuilds are incremental. Jobs end when this computer stops. For a sandboxed skill test that must call Claude, set claudeRelay: the owner's Claude login stays outside the sandbox.",
+        json!({"operation":{"type":"string","enum":["start","status"]},"command":{"type":"string"},"cwd":{"type":"string"},"label":{"type":"string","description":"A few words, e.g. dashboard build."},"id":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":600},"claudeRelay":{"type":"boolean","description":"With start: let this job call Claude through the local relay. Leave it out otherwise."}}),
         &["operation"],
     ));
     list.push(function(
@@ -610,7 +610,7 @@ fn tools() -> Vec<Value> {
     if server_socket().is_some() {
         list.push(function(
             "server_shell",
-            "Run a bash command as root on the host server itself, outside your sandbox: all sites, services, databases and files. Expensive: it can need the owner's approval, so for a bug in code read the repository first and never use it to look for data or env files the code can explain. Read-only inspection runs at once, including a proven read-only Python SQLite query, ffprobe, and xargs into a read-only tool. Any command that could change, restart or delete anything, or that cannot be proven read-only, follows the owner's server-change setting: always allow runs an ordinary change, and a card still appears for what cannot be undone. When they already told you in chat to deploy this work, pass their words as owner_permission: ordinary deploy steps then run without a card, while anything that deletes or overwrites data still shows one. Before a risky or destructive command, explain in chat what it changes, what could break and how to undo it. Keep one action per command so the owner approves exactly what runs. Never print secrets from config or env files. Long commands (deploys, installs, builds) run in the background after approval: you get a job id at once, keep doing independent work, and the owner's status questions show the deploy's live step; it keeps running if the run stops.",
+            "Run a bash command as root on the host server itself, outside your sandbox: all sites, services, databases and files. Expensive: it can need the owner's approval, so for a bug in code read the repository first and never use it to look for data or env files the code can explain. Read-only inspection runs at once, including a proven read-only Python SQLite query, ffprobe, xargs into a read-only tool, a search whose pattern names a token, and sed that only prints or redacts to stdout. Any command that could change, restart or delete anything, or that cannot be proven read-only, follows the owner's server-change setting: always allow runs an ordinary change, and a card still appears for what cannot be undone. When they already told you in chat to deploy this work, pass their words as owner_permission: ordinary deploy steps then run without a card, while anything that deletes or overwrites data still shows one. Before a risky or destructive command, explain in chat what it changes, what could break and how to undo it. Keep one action per command so the owner approves exactly what runs. Never print secrets from config or env files. Long commands (deploys, installs, builds) run in the background after approval: you get a job id at once, keep doing independent work, and the owner's status questions show the deploy's live step; it keeps running if the run stops.",
             json!({"command":{"type":"string"},"reason":{"type":"string","description":"The owner's instruction this carries out, in one line."},"seconds":{"type":"integer","minimum":1,"maximum":3600},"background":{"type":"boolean","description":"Run it as a background job and get an id at once (job status with wait for the result). Deploys, installs and builds always run in the background."},"owner_permission":{"type":"string","description":"Only when the owner already told you in chat to deploy, push, merge or go live after this work: their exact words, copied from their message. ZevBot checks them and then runs ordinary deploy steps without an approval card. Leave it out when they said nothing about it, or said to ask first."}}),
             &["command", "reason"],
         ));
@@ -670,7 +670,7 @@ async fn server_exec(
     let mut stream = tokio::net::UnixStream::connect(socket)
         .await
         .map_err(|_| "Server administration service is not running")?;
-    let request = json!({"command":command,"seconds":seconds,"approved":approved}).to_string() + "\n";
+    let request = json!({"command":command,"seconds":seconds,"approved":approved,"guard":crate::server_guard::GUARD}).to_string() + "\n";
     stream
         .write_all(request.as_bytes())
         .await
@@ -686,15 +686,30 @@ async fn server_exec(
     if line.len() > 300_000 {
         return Err("Host command output exceeded its limit".into());
     }
-    serde_json::from_str(&line).map_err(|_| "Server administration service returned no result".into())
+    let mut value: Value = serde_json::from_str(&line).map_err(|_| "Server administration service returned no result".to_string())?;
+    if let Some(error) = value["error"].as_str()
+        && let Some(mismatch) = crate::server_guard::rootd_mismatch(
+            crate::server_guard::review(command).read_only,
+            value["guard"].as_str(),
+            error,
+        )
+    {
+        return Err(mismatch);
+    }
+    if crate::server_guard::broad_search(command)
+        && let Some(out) = value["output"].as_str()
+    {
+        value["output"] = json!(crate::server_guard::redact_search_output(out));
+    }
+    Ok(value)
 }
 
 fn base_tools() -> Vec<Value> {
     vec![
         function(
             "shell",
-            "Run an approved command in isolation. /workspace is READ ONLY; use file tools for permanent changes. Build/install in /tmp or /outputs (bot scratch space). Host files, credentials, browser sockets and private network are unavailable. Public networking uses HTTP_PROXY/HTTPS_PROXY with proxy-aware clients. A command may run up to 3600 seconds; a timeout restarts this computer and ends its background jobs. Builds (next build, npm run build), full test suites and installs: use the job tool (start, then status with wait) instead of shell; app servers: use preview with recipe next. Never wait with sleep or a polling loop: such commands are refused. Never delete .next (the build cache). Only one heavy build runs at a time; builds use two CPUs because the live sites share this server. This computer has a budget of 512 processes and threads in total; kill servers you started when you are done with them.",
-            json!({"command":{"type":"string"},"seconds":{"type":"integer","minimum":1,"maximum":3600}}),
+            "Run an approved command in isolation. /workspace is READ ONLY; use file tools for permanent changes. Build/install in /tmp or /outputs (bot scratch space). Host files, credentials, browser sockets and private network are unavailable. Public networking uses HTTP_PROXY/HTTPS_PROXY with proxy-aware clients. A command may run up to 3600 seconds; a timeout restarts this computer and ends its background jobs. Builds (next build, npm run build), full test suites and installs: use the job tool (start, then status with wait) instead of shell; app servers: use preview with recipe next. Never wait with sleep or a polling loop: such commands are refused. Never delete .next (the build cache). Only one heavy build runs at a time; builds use two CPUs because the live sites share this server. This computer has a budget of 512 processes and threads in total; kill servers you started when you are done with them. For a sandboxed skill test that must call Claude, set claudeRelay: the login stays outside the sandbox.",
+            json!({"command":{"type":"string"},"seconds":{"type":"integer","minimum":1,"maximum":3600},"claudeRelay":{"type":"boolean","description":"Only for a sandboxed skill test that must call Claude: use the owner's Claude account through the local relay. The login stays outside the sandbox. Leave it out for ordinary commands."}}),
             &["command"],
         ),
         function(
@@ -2639,11 +2654,36 @@ fn cap_chat_history_response(
     }
 }
 
+fn claude_relay_keeps_job(command: &str) -> bool {
+    command.contains("nohup sh -c") && command.contains("echo started")
+}
+
 async fn shell(app: &AppState, bot: &str, command: &str, seconds: u64) -> Result<Value, String> {
+    shell_with(app, bot, command, seconds, false).await
+}
+
+async fn shell_with(app: &AppState, bot: &str, command: &str, seconds: u64, claude_relay: bool) -> Result<Value, String> {
     if command.len() > 32000 {
         return Err("Command is too long".into());
     }
-    let mut result = crate::sandbox::execute(app, bot, command, seconds.clamp(1, 3600)).await;
+    let keep_job = claude_relay && claude_relay_keeps_job(command);
+    let relay = if claude_relay {
+        let ttl = if keep_job { 2 * 3600 } else { seconds.clamp(1, 3600) + 30 };
+        Some(crate::claude_relay::begin(app, bot, ttl)?)
+    } else {
+        None
+    };
+    let mut result = if let Some(session) = &relay {
+        crate::sandbox::execute_env(app, bot, command, seconds.clamp(1, 3600), &session.env).await
+    } else {
+        crate::sandbox::execute(app, bot, command, seconds.clamp(1, 3600)).await
+    };
+    if let Some(session) = &relay
+        && (!keep_job
+            || result.as_ref().ok().is_none_or(|v| !v["output"].as_str().unwrap_or("").contains("started")))
+    {
+        crate::claude_relay::end(&session.token);
+    }
     if result.as_ref().is_err()
         || result.as_ref().ok().is_some_and(|v| {
             v["error"]
@@ -4360,7 +4400,7 @@ async fn tool(
             {
                 return Err("Command denied or approval expired. Do not retry without a new owner instruction.".into());
             }
-            shell(app, &bot.id, command, v["seconds"].as_u64().unwrap_or(120)).await
+            shell_with(app, &bot.id, command, v["seconds"].as_u64().unwrap_or(120), v["claudeRelay"] == true).await
         }
         "job" => {
             if v["operation"] == "start" {
@@ -4384,7 +4424,7 @@ async fn tool(
                     return Err("Command denied or approval expired. Do not retry without a new owner instruction.".into());
                 }
                 let id = crate::short_id();
-                let out = shell(app, &bot.id, &crate::jobs::start_command(&id, &crate::workload::limited(command), cwd), 30).await?;
+                let out = shell_with(app, &bot.id, &crate::jobs::start_command(&id, &crate::workload::limited(command), cwd), 30, v["claudeRelay"] == true).await?;
                 if !out["output"].as_str().unwrap_or("").contains("started") {
                     return Err(format!("The job did not start: {}", out["output"].as_str().unwrap_or("")));
                 }
@@ -4475,16 +4515,24 @@ async fn tool(
                 {
                     detail.push_str(&format!("\n\nAsking because {why}."));
                 }
-                if allowed.is_err() && !app
-                    .approve(
-                        &bot.id,
-                        Action::Server,
-                        "Allow this server change? It runs as root.",
-                        Some(&detail),
-                    )
-                    .await
-                {
-                    return Err("The owner did not approve this server change. Nothing was run. Do not retry or work around it without a new owner instruction.".into());
+                if allowed.is_err() {
+                    match app
+                        .approval(
+                            &bot.id,
+                            Action::Server,
+                            crate::server_guard::approval_title(command),
+                            Some(&detail),
+                        )
+                        .await
+                    {
+                        crate::runner::Approval::Allowed => {}
+                        crate::runner::Approval::Denied => {
+                            return Err(crate::server_guard::approval_refusal(false, crate::server_guard::inspection(command)).into());
+                        }
+                        crate::runner::Approval::Expired => {
+                            return Err(crate::server_guard::approval_refusal(true, crate::server_guard::inspection(command)).into());
+                        }
+                    }
                 }
                 true
             };

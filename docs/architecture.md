@@ -9,7 +9,8 @@ ZevBot is a self-hosted home for AI teammates. It does not contain its own AI ag
 - **Broker**. With `ZEV_ENFORCE_ACTIONS=on`, a model only proposes actions. The broker checks each one, asks you where needed, runs it and logs it. Keys stay on the server.
 - **Computers**. Each bot works in its own sandbox with its own screen and browser ([Computer](computer.md)).
 - **`botctl`**, the command line that bots use for routines, hand-offs and asking each other.
-- **`zev-rootd`**, optional. Runs approved commands as root on the server.
+- **`zev-rootd`**, optional. Runs approved commands as root on the server. Keep it the same build as `botd`.
+- **Claude relay**, optional per sandbox run. Lets a skill test use the owner's Claude account without putting the login in the sandbox.
 - **Apps**. A thin web app in `web/`, plus native Android, macOS, and Windows apps in `app/`. The desktop apps talk to a local computer-control program in `desktop-agent/`.
 
 ## Rules

@@ -1,9 +1,10 @@
 # Root executor for owner-approved server administration (ADR 0012).
-# Install: build, then
+# Install: build botd and zev-rootd together, then
 #   install -o root -g root -m 0755 target/release/zev-rootd /usr/local/sbin/zev-rootd
 #   install -o root -g root -m 0644 deploy/zev-rootd.service /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now zev-rootd
 # Then set ZEV_SERVER_ADMIN=on in botd's environment and restart botd.
+# On every later update, replace this binary and restart this service before botd.
 # Set ZEV_ROOT_CLIENT_USER / ZEV_ROOT_CLIENT_EXE to the user and botd binary path of your install.
 [Unit]
 Description=ZevBot root executor (owner-approved server administration)

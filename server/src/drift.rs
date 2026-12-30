@@ -25,7 +25,10 @@ pub fn self_check(why: &str) -> String {
 /// Calls that reach live data, secrets or the host instead of the repository.
 pub fn live(name: &str, args: &Value) -> bool {
     match name {
-        "server_shell" | "database" => true,
+        "database" => true,
+        // A proven host read, such as a search for finished videos, is not a live-data detour.
+        // A database query still is, even when the guard can prove it only reads.
+        "server_shell" => args["command"].as_str().is_none_or(host_live),
         "shell" => args["command"].as_str().is_some_and(|c| {
             let c = c.to_lowercase();
             ["mysql ", "psql ", "mongo ", "redis-cli", "/.env", " .env", "printenv", "prismaclient"]
@@ -34,6 +37,14 @@ pub fn live(name: &str, args: &Value) -> bool {
         }),
         _ => false,
     }
+}
+
+fn host_live(command: &str) -> bool {
+    if !crate::server_guard::review(command).read_only {
+        return true;
+    }
+    let low = command.to_lowercase();
+    ["mysql", "mariadb", "psql", "mongo", "redis-cli"].iter().any(|w| low.contains(w))
 }
 
 /// What identifies a read, to spot the same code read again.
@@ -131,6 +142,13 @@ mod tests {
         assert_eq!(changed.before("database", &db, true), Some(LIVE_FIRST), "back in investigation");
         assert!(live("shell", &json!({"command":"mysql -e 'select 1'"})));
         assert!(!live("shell", &json!({"command":"grep -rn status src"})));
+        assert!(!live("server_shell", &json!({"command":"grep -rn status src"})));
+        assert!(!live("server_shell", &json!({"command":"find /home/site/outputs -name '*.mp4'"})));
+        assert!(live("server_shell", &json!({"command":"cat /srv/app/.env"})));
+        assert!(live("server_shell", &json!({"command":"mysql -e 'SELECT 1'"})));
+        let mut reads = Drift::default();
+        reads.after("repo", &json!({"operation":"checkout","repository":"o/app"}), false, Instant::now());
+        assert_eq!(reads.before("server_shell", &json!({"command":"find /home/site/outputs -name '*.mp4'"}), true), None, "a proven read is not a live-data detour");
     }
 
     #[test]

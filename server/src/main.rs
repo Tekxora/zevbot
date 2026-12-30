@@ -11,6 +11,7 @@ mod bookmarks;
 mod bot_api;
 mod broker;
 mod broker_files;
+mod claude_relay;
 mod codemap;
 mod colab;
 mod composio;
@@ -293,6 +294,9 @@ async fn serve() {
         egress::start(&app.cfg.data_dir)
             .await
             .expect("start isolated public egress proxy");
+        claude_relay::start(&app.cfg.data_dir)
+            .await
+            .expect("start the local Claude relay");
     }
     app.recover();
     cron::start(app.clone());

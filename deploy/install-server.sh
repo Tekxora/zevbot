@@ -87,6 +87,12 @@ fi
 say "Building ZevBot (5 to 20 minutes)"
 as_user 'test -x .cargo/bin/cargo || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null'
 as_user 'cd zevbot && ~/.cargo/bin/cargo build --release --quiet'
+# The root executor shares the owner guard with botd. Install the new binary on
+# every update. Restart it only when its service is already running.
+install -o root -g root -m 0755 "$source/target/release/zev-rootd" /usr/local/sbin/zev-rootd
+if systemctl is-active --quiet zev-rootd || systemctl is-enabled --quiet zev-rootd; then
+  systemctl restart zev-rootd
+fi
 
 say "Settings"
 settings=$source/.env

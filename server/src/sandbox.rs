@@ -41,7 +41,21 @@ pub async fn execute(
     script: &str,
     seconds: u64,
 ) -> Result<serde_json::Value, String> {
-    let request = serde_json::json!({"command":script,"seconds":seconds});
+    execute_env(app, bot, script, seconds, &[]).await
+}
+
+/// Same as [`execute`], with extra environment for this command only.
+pub async fn execute_env(
+    app: &AppState,
+    bot: &str,
+    script: &str,
+    seconds: u64,
+    env: &[(String, String)],
+) -> Result<serde_json::Value, String> {
+    let mut request = serde_json::json!({"command":script,"seconds":seconds});
+    if !env.is_empty() {
+        request["env"] = serde_json::json!(env.iter().cloned().collect::<std::collections::BTreeMap<_, _>>());
+    }
     Ok(send(app, bot, request, seconds).await?.0)
 }
 
@@ -186,6 +200,9 @@ async fn start(app: &AppState, bot: &str) -> Result<Sandbox, String> {
         .arg("--ro-bind")
         .arg(app.cfg.data_dir.join("egress.sock"))
         .arg("/egress.sock")
+        .arg("--ro-bind-try")
+        .arg(app.cfg.data_dir.join("claude-relay.sock"))
+        .arg("/claude-relay.sock")
         .arg("--ro-bind")
         .arg(app.cfg.bin_dir.join("zev-egress"))
         .arg("/zev-egress")
