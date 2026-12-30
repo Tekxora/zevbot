@@ -848,8 +848,13 @@ pub async fn publish_with_settings(
     let Some(video_path) = find_video_file(app, media) else {
         return Outcome::Browser("YouTube upload requires a local .mp4/.mov/.webm video file".into());
     };
-    let bytes = match tokio::fs::read(&video_path).await {
-        Ok(b) => b,
+    let size = match tokio::fs::metadata(&video_path).await {
+        Ok(m) if m.is_file() => m.len(),
+        Ok(_) => return Outcome::Failed("Video path is not a file".into()),
+        Err(e) => return Outcome::Failed(format!("Cannot read video file: {e}")),
+    };
+    let file = match tokio::fs::File::open(&video_path).await {
+        Ok(f) => f,
         Err(e) => return Outcome::Failed(format!("Cannot read video file: {e}")),
     };
     let http = match client() {
@@ -861,7 +866,7 @@ pub async fn publish_with_settings(
     let init = match http
         .post(&init_url)
         .bearer_auth(&creds.access_token)
-        .header("X-Upload-Content-Length", bytes.len().to_string())
+        .header("X-Upload-Content-Length", size.to_string())
         .header("X-Upload-Content-Type", "video/mp4")
         .json(&metadata)
         .send()
@@ -887,7 +892,8 @@ pub async fn publish_with_settings(
         .put(&upload_url)
         .bearer_auth(&creds.access_token)
         .header(header::CONTENT_TYPE, "video/mp4")
-        .body(bytes)
+        .header(header::CONTENT_LENGTH, size.to_string())
+        .body(file)
         .send()
         .await
     {
