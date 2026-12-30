@@ -91,7 +91,7 @@ async fn serve(stream: UnixStream, uid: u32, exe: &str) -> std::io::Result<()> {
     let command = request["command"].as_str().filter(|c| !c.trim().is_empty() && c.len() <= 32_000);
     let approved = request["approved"] == true;
     let seconds = request["seconds"].as_u64().unwrap_or(300).clamp(1, 3600);
-    let response = match command {
+    let mut response = match command {
         None => serde_json::json!({"error":"Invalid host command"}),
         Some(command) => match server_guard::authorize(command, approved) {
             Err(e) => {
@@ -111,6 +111,7 @@ async fn serve(stream: UnixStream, uid: u32, exe: &str) -> std::io::Result<()> {
             }
         },
     };
+    response["guard"] = serde_json::json!(server_guard::GUARD);
     output.write_all(format!("{response}\n").as_bytes()).await?;
     Ok(())
 }

@@ -19,6 +19,20 @@ async fn main() -> std::io::Result<()> {
             });
         }
     });
+    // Local Claude relay. The sandbox has no host loopback, so this bridge is the
+    // only way an opted-in command reaches the relay. Without a live run token the
+    // relay refuses the call.
+    if let Ok(relay) = TcpListener::bind("127.0.0.1:18081").await {
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = relay.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(mut upstream) = UnixStream::connect("/claude-relay.sock").await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                    }
+                });
+            }
+        });
+    }
     if std::env::args().nth(1).as_deref() == Some("--computer") {
         let stream = UnixStream::connect("/control.sock").await?;
         let (input, mut output) = stream.into_split();
@@ -47,7 +61,8 @@ async fn main() -> std::io::Result<()> {
                 .filter(|s| s.len() <= 32000)
                 .ok_or_else(|| std::io::Error::other("Invalid command"))?;
             let seconds = request["seconds"].as_u64().unwrap_or(120).clamp(1, 3600);
-            let response = execute(script, seconds).await;
+            let env = relay_env(&request["env"]);
+            let response = execute(script, seconds, &env).await;
             output
                 .write_all(serde_json::to_string(&response)?.as_bytes())
                 .await?;
@@ -115,7 +130,26 @@ fn drain(mut source: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Read
     });
     Reader { task, bytes }
 }
-async fn execute(script: &str, seconds: u64) -> serde_json::Value {
+/// Only the relay settings an opted-in run may receive. Anything else is ignored.
+fn relay_env(value: &serde_json::Value) -> Vec<(String, String)> {
+    const ALLOW: &[&str] = &[
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    ];
+    let Some(map) = value.as_object() else { return vec![] };
+    ALLOW
+        .iter()
+        .filter_map(|key| {
+            let text = map.get(*key)?.as_str()?;
+            (text.len() <= 200 && !text.contains(['\n', '\0'])).then(|| ((*key).to_string(), text.to_string()))
+        })
+        .collect()
+}
+
+async fn execute(script: &str, seconds: u64, env: &[(String, String)]) -> serde_json::Value {
     let mut command = Command::new("/bin/bash");
     command
         .args(["-s"])
@@ -124,6 +158,9 @@ async fn execute(script: &str, seconds: u64) -> serde_json::Value {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for (key, value) in env {
+        command.env(key, value);
+    }
     let result = async {
         let mut child = command.spawn()?;
         let out = drain(child.stdout.take().unwrap());

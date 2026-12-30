@@ -2,10 +2,11 @@
 //!
 //! A host command runs without asking only when every part of it is a known
 //! read-only inspection, including a few scripts and substitutions we can prove
-//! only read (ADR 0064). Anything else, including anything this module cannot
-//! prove read-only, needs the owner's approval: a card for that exact command, or
-//! "always allow" for server changes in the owner's permissions (ADR 0053). What
-//! could not be undone or would hand out secrets shows a card every time.
+//! only read (ADR 0064, ADR 0065). Anything else, including anything this module
+//! cannot prove read-only, needs the owner's approval: a card for that exact
+//! command, or "always allow" for server changes in the owner's permissions
+//! (ADR 0053). What could not be undone or would open a secret file shows a card
+//! every time. A search pattern may name a token; opening the file still asks.
 
 /// What a host command may touch and why it needs approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,11 +96,15 @@ const RISKS: &[(&[&str], &str)] = &[
     (&[" eval ", " base64 ", " sh ", " bash ", " python", " perl ", " node ", " php ", " xargs "], "runs a script whose effect cannot be checked in advance"),
 ];
 
-/// Reading these sends secrets to the model provider, so the owner decides.
-const SECRETS: &[&str] = &[
-    ".env", "/etc/shadow", "/etc/gshadow", ".ssh/", "id_rsa", "id_ed25519", "id_ecdsa", ".pem", ".key",
-    "my.cnf", "database.cnf", "debian.cnf", "credentials", "secret", "token", "password", "passwd",
-    "wp-config", "auth.json", "/etc/zev/", "vault", ".netrc", ".git-credentials", "privkey", "htpasswd",
+/// Guard revision shared by botd and zev-rootd. A mismatch means one binary is old.
+pub const GUARD: &str = "2026-12-30-reads";
+
+/// File names and folders whose contents are secrets. A search pattern may name
+/// them; opening the file still asks.
+const SECRET_NAMES: &[&str] = &[
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "my.cnf", "database.cnf", "debian.cnf",
+    "wp-config.php", "wp-config", "auth.json", ".netrc", ".git-credentials", "htpasswd",
+    "token.json", "credentials", "credentials.json", "shadow", "gshadow",
 ];
 
 const ALWAYS_READ_ONLY: &[&str] = &[
@@ -128,7 +133,7 @@ pub fn every_time(command: &str) -> Option<&'static str> {
     let low = command.to_lowercase();
     let spaced = format!(" {} ", low.replace([';', '|', '&', '(', ')', '\'', '"', '\n', '\t', '`', '\\', '{', '}'], " ").split_whitespace().map(|t| if ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/", "/usr/local/sbin/"].iter().any(|d| t.starts_with(d)) { t.rsplit('/').next().filter(|w| COMMANDS.contains(w)).unwrap_or(t) } else { t }).collect::<Vec<_>>().join(" "));
     let any = |list: &[&str]| list.iter().any(|n| spaced.contains(n));
-    if SECRETS.iter().any(|n| low.contains(n)) {
+    if reads_secrets(command) {
         return Some("it may show or change passwords or keys");
     }
     if any(&[" drop ", " truncate ", " delete from ", " dropdb ", " mysqladmin ", " mongosh ", " redis-cli "]) || (any(&[" mysql ", " mariadb "]) && any(&[" update ", " alter ", " replace ", " grant ", " revoke ", " source ", " < "])) {
@@ -223,11 +228,26 @@ fn has(args: &[&str], any: &[&str]) -> bool {
     args.iter().any(|a| any.iter().any(|x| a == x || a.starts_with(&format!("{x}="))))
 }
 
+/// Names that change which program runs or how the shell finds it.
+fn dangerous_assignment(name: &str) -> bool {
+    matches!(
+        name,
+        "PATH" | "LD_PRELOAD" | "LD_LIBRARY_PATH" | "LD_AUDIT" | "IFS" | "ENV" | "BASH_ENV"
+            | "CDPATH" | "SHELLOPTS" | "PYTHONPATH" | "PERL5LIB" | "NODE_OPTIONS" | "NODE_PATH"
+            | "PROMPT_COMMAND" | "PS4"
+    ) || name.starts_with("LD_")
+}
+
 /// Environment settings that only change output, never which code runs.
+/// A plain folder assignment such as `D=/work/skills-test` is also safe.
 fn safe_assignment(token: &str) -> bool {
     token.split_once('=').is_some_and(|(name, value)| {
+        let ident = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
+        if !ident || dangerous_assignment(name) || value.contains(['$', '`', '\n', ';', '|', '&', '<', '>']) {
+            return false;
+        }
         matches!(name, "PM2_HOME" | "SYSTEMD_PAGER" | "PAGER" | "LANG" | "LC_ALL" | "TZ" | "COLUMNS" | "SYSTEMD_COLORS")
-            && !value.contains(['$', '`'])
+            || value.starts_with('/')
     })
 }
 
@@ -292,11 +312,8 @@ fn segment_read_only(segment: &str) -> bool {
         "xargs" => xargs_read_only(segment),
         "sqlite3" => sqlite_cli_read_only(segment),
         "bash" | "sh" => shell_c_read_only(segment),
-        // Only line-range printing, such as sed -n '1,20p' file.
-        "sed" => args.iter().all(|a| !a.starts_with('-') || *a == "-n")
-            && args.iter().find(|a| !a.starts_with('-')).is_some_and(|script| {
-                !script.is_empty() && script.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '$' | 'p' | 'q' | ';'))
-            }),
+        // Printing or a substitution that only writes to stdout. -i still writes the file.
+        "sed" => sed_read_only(segment),
         "awk" | "gawk" | "mawk" => {
             let program = low.replace("||", " ").replace(">=", " ");
             !low.contains("system") && !low.contains("getline") && !low.contains("close(") && !program.contains(['|', '>', '@'])
@@ -458,24 +475,7 @@ fn proven_read_only(command: &str) -> bool {
 }
 
 fn proven_read_only_at(command: &str, depth: u8) -> bool {
-    if depth > 3 || command.len() > 8000 {
-        return false;
-    }
-    let low = command.to_lowercase();
-    if SECRETS.iter().any(|n| low.contains(n)) {
-        return false;
-    }
-    if ["<( ", "<(", ">(", "\\\n", "$(("].iter().any(|s| command.contains(s)) {
-        return false;
-    }
-    let exact = discard_redirects(command);
-    if unquoted(&exact.to_lowercase()).contains('>') {
-        return false;
-    }
-    let Some(flat) = flatten_substitutions(&exact, depth) else {
-        return false;
-    };
-    segments(&flat).iter().all(|segment| segment_read_only(segment.trim()))
+    !reads_secrets(command) && proven_syntax(command, depth)
 }
 
 /// Replaces each `$(…)` and `` `…` `` with a plain word when the inner command is
@@ -921,6 +921,480 @@ fn shell_c_read_only(segment: &str) -> bool {
     }
 }
 
+/// sed that only prints or substitutes to stdout.
+fn sed_read_only(segment: &str) -> bool {
+    let Some(words) = shell_words(segment) else { return false };
+    let words = skip_prefixes(&words);
+    if words.first().map(|w| word(w)).as_deref() != Some("sed") {
+        return false;
+    }
+    let mut scripts = Vec::new();
+    let mut i = 1;
+    while i < words.len() {
+        let a = words[i].as_str();
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        if a == "-" || !a.starts_with('-') {
+            break;
+        }
+        if a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place=") {
+            return false;
+        }
+        if matches!(a, "-f" | "--file") || a.starts_with("--file=") {
+            return false;
+        }
+        if matches!(a, "-e" | "--expression") {
+            let Some(script) = words.get(i + 1) else { return false };
+            scripts.push(script.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(script) = a.strip_prefix("--expression=") {
+            scripts.push(script.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(script) = a.strip_prefix("-e") {
+            if script.is_empty() {
+                return false;
+            }
+            scripts.push(script.to_string());
+            i += 1;
+            continue;
+        }
+        if !sed_flag(a) {
+            return false;
+        }
+        i += 1;
+    }
+    if scripts.is_empty() {
+        let Some(script) = words.get(i) else { return false };
+        scripts.push(script.clone());
+    }
+    scripts.iter().all(|s| sed_script_read_only(s))
+}
+
+fn sed_flag(flag: &str) -> bool {
+    if let Some(long) = flag.strip_prefix("--") {
+        return matches!(long, "quiet" | "silent" | "regexp-extended" | "null-data" | "separate" | "unbuffered" | "posix" | "sandbox");
+    }
+    flag.starts_with('-') && flag.len() > 1 && flag[1..].chars().all(|c| matches!(c, 'n' | 'E' | 'r' | 'u' | 's' | 'z'))
+}
+
+fn sed_script_read_only(script: &str) -> bool {
+    let script = script.trim();
+    if script.is_empty() {
+        return false;
+    }
+    if script.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '$' | 'p' | 'q' | ';')) {
+        return true;
+    }
+    sed_substitutions_only(script)
+}
+
+fn sed_substitutions_only(script: &str) -> bool {
+    let mut rest = script.trim();
+    let mut any = false;
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(|c: char| c == ';' || c == '\n' || c.is_whitespace());
+        if rest.is_empty() {
+            break;
+        }
+        rest = skip_sed_address(rest);
+        let Some(after) = rest.strip_prefix('s') else { return false };
+        let mut chars = after.chars();
+        let Some(delim) = chars.next() else { return false };
+        if delim.is_ascii_alphanumeric() || delim.is_whitespace() || delim == '\\' {
+            return false;
+        }
+        let Some((flags, tail)) = sed_sub_flags(chars.as_str(), delim) else { return false };
+        if flags.chars().any(|c| matches!(c, 'e' | 'w')) || !flags.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return false;
+        }
+        rest = tail;
+        any = true;
+    }
+    any
+}
+
+fn skip_sed_address(script: &str) -> &str {
+    let mut rest = script;
+    loop {
+        let start = rest;
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '$'));
+        if let Some(after) = rest.strip_prefix('/')
+            && let Some(end) = after.find('/')
+        {
+            rest = &after[end + 1..];
+        }
+        if rest == start {
+            return rest;
+        }
+    }
+}
+
+/// After the opening delimiter: pattern, delimiter, replacement, delimiter, flags.
+fn sed_sub_flags(body: &str, delim: char) -> Option<(&str, &str)> {
+    let mut parts = 0;
+    let mut escaped = false;
+    for (i, c) in body.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            escaped = true;
+            continue;
+        }
+        if c == delim {
+            parts += 1;
+            if parts == 2 {
+                let rest = &body[i + c.len_utf8()..];
+                let end = rest.find(|ch: char| ch == ';' || ch == '\n').unwrap_or(rest.len());
+                return Some((&rest[..end], &rest[end..]));
+            }
+        }
+    }
+    None
+}
+
+fn bare(token: &str) -> &str {
+    token.trim_matches(|c| c == '\'' || c == '"')
+}
+
+/// A path whose contents are a secret store, a key, or an env file.
+pub fn secret_path(path: &str) -> bool {
+    let path = bare(path);
+    if path.is_empty() || path.starts_with('-') {
+        return false;
+    }
+    let low = path.to_lowercase();
+    let name = low.rsplit('/').next().unwrap_or(&low);
+    if name == ".env" || name.starts_with(".env.") || name.ends_with(".env") || name.contains(".env.") {
+        return true;
+    }
+    if low.contains("/.ssh/") || low.ends_with("/.ssh") || low.starts_with(".ssh/") || low == ".ssh" || low.starts_with("~/.ssh") {
+        return true;
+    }
+    if name.starts_with("id_") && !name.ends_with(".pub") {
+        return true;
+    }
+    if name.ends_with(".pem") || name.ends_with(".key") || name.contains("privkey") {
+        return true;
+    }
+    if SECRET_NAMES.contains(&name) {
+        return true;
+    }
+    if low == "/etc/shadow" || low == "/etc/gshadow" || low.starts_with("/etc/zev/") || low == "/etc/zev" {
+        return true;
+    }
+    false
+}
+
+/// Recursive search of a system or credential folder, not a work tree.
+fn secret_search_root(path: &str) -> bool {
+    let path = bare(path).trim_end_matches('/');
+    let low = path.to_lowercase();
+    secret_path(path)
+        || low == "/etc"
+        || low.starts_with("/etc/")
+        || low == "/root"
+        || low.starts_with("/root/")
+        || low == "/var/lib/mysql"
+        || low.starts_with("/var/lib/mysql/")
+}
+
+fn grep_like(cmd: &str) -> bool {
+    matches!(cmd, "grep" | "egrep" | "fgrep" | "zgrep" | "rg")
+}
+
+fn reader(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "cat" | "head" | "tail" | "less" | "more" | "nl" | "strings" | "od" | "hexdump" | "base64"
+            | "wc" | "stat" | "file" | "sed" | "awk" | "gawk" | "mawk" | "cut" | "sort" | "uniq"
+            | "jq" | "diff" | "cmp" | "md5sum" | "sha1sum" | "sha256sum" | "source" | "."
+    )
+}
+
+fn short_has(flag: &str, letter: char) -> bool {
+    flag.starts_with('-') && !flag.starts_with("--") && flag[1..].contains(letter)
+}
+
+/// Whether this host command opens a secret file or searches a credential folder.
+pub fn reads_secrets(command: &str) -> bool {
+    if segments(command).iter().any(|segment| segment_reads_secrets(segment.trim())) {
+        return true;
+    }
+    substitution_inners(command).iter().any(|inner| reads_secrets(inner))
+}
+
+fn substitution_inners(command: &str) -> Vec<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' && chars.get(i + 1) == Some(&'(') {
+            if let Some((inner, next)) = take_until_paren(&chars, i + 2) {
+                out.push(inner);
+                i = next;
+                continue;
+            }
+        }
+        if chars[i] == '`'
+            && let Some((inner, next)) = take_until_backtick(&chars, i + 1)
+        {
+            out.push(inner);
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn segment_reads_secrets(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    let Some(words) = shell_words(segment) else {
+        return segment.split_whitespace().any(secret_path);
+    };
+    let words = skip_prefixes(&words);
+    let Some(first) = words.first() else { return false };
+    let cmd = word(first);
+    let args = &words[1..];
+    if grep_like(&cmd) {
+        return grep_reads_secrets(&cmd, args);
+    }
+    if cmd == "find" {
+        return args.iter().any(|a| secret_path(a) || matches!(bare(a).trim_end_matches('/'), "/etc/zev" | "/root/.ssh"));
+    }
+    if reader(&cmd) || matches!(cmd.as_str(), "bash" | "sh" | "python" | "python3") {
+        if args.iter().any(|a| secret_path(a)) {
+            return true;
+        }
+        // A script body can open a secret file by name.
+        if matches!(cmd.as_str(), "bash" | "sh" | "python" | "python3" | "sed" | "awk") {
+            return args.iter().any(|a| script_opens_secret(a));
+        }
+    }
+    false
+}
+
+fn script_opens_secret(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '(' | ')' | ',' | ';'))
+        .any(secret_path)
+}
+
+fn grep_reads_secrets(cmd: &str, args: &[String]) -> bool {
+    let mut recursive = cmd == "rg";
+    let mut pattern_from_flag = false;
+    let mut files = Vec::new();
+    let mut i = 0;
+    let mut saw_pattern = false;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            for rest in &args[i + 1..] {
+                if !saw_pattern && !pattern_from_flag {
+                    saw_pattern = true;
+                } else {
+                    files.push(rest.as_str());
+                }
+            }
+            break;
+        }
+        if a.starts_with("--") {
+            let (flag, attached) = a.split_once('=').map(|(f, v)| (f, Some(v))).unwrap_or((a, None));
+            if matches!(flag, "--recursive" | "--dereference-recursive") {
+                recursive = true;
+            }
+            if matches!(flag, "--regexp" | "--file") {
+                pattern_from_flag = true;
+                if let Some(value) = attached {
+                    if flag == "--file" && secret_path(value) {
+                        return true;
+                    }
+                } else if let Some(value) = args.get(i + 1) {
+                    if flag == "--file" && secret_path(value) {
+                        return true;
+                    }
+                    i += 1;
+                }
+            } else if attached.is_none() && grep_long_value(flag) {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') && a != "-" {
+            if short_has(a, 'r') || short_has(a, 'R') {
+                recursive = true;
+            }
+            if short_has(a, 'e') || short_has(a, 'f') {
+                pattern_from_flag = short_has(a, 'e') || pattern_from_flag;
+                if a.len() == 2 {
+                    if let Some(value) = args.get(i + 1) {
+                        if short_has(a, 'f') && secret_path(value) {
+                            return true;
+                        }
+                        i += 1;
+                    }
+                } else if short_has(a, 'f') && secret_path(&a[2..]) {
+                    return true;
+                }
+            } else if a.len() == 2 && grep_short_value(a.chars().nth(1).unwrap_or(' ')) {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if !saw_pattern && !pattern_from_flag {
+            saw_pattern = true;
+        } else {
+            files.push(a);
+        }
+        i += 1;
+    }
+    if files.iter().any(|f| secret_path(f)) {
+        return true;
+    }
+    recursive && files.iter().any(|f| secret_search_root(f))
+}
+
+fn grep_long_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--after-context" | "--before-context" | "--context" | "--max-count" | "--regexp" | "--file"
+            | "--include" | "--exclude" | "--exclude-dir" | "--include-dir" | "--label" | "--binary-files"
+            | "--devices" | "--directories" | "--exclude-from" | "--include-from"
+    )
+}
+
+fn grep_short_value(flag: char) -> bool {
+    matches!(flag, 'A' | 'B' | 'C' | 'D' | 'd' | 'e' | 'f' | 'm')
+}
+
+/// A recursive search of a work tree, whose output may contain secret values.
+pub fn broad_search(command: &str) -> bool {
+    segments(command).iter().any(|segment| {
+        let Some(words) = shell_words(segment.trim()) else { return false };
+        let words = skip_prefixes(&words);
+        let Some(first) = words.first() else { return false };
+        let cmd = word(first);
+        if cmd == "rg" || cmd == "find" {
+            return true;
+        }
+        grep_like(&cmd) && words.iter().any(|a| short_has(a, 'r') || short_has(a, 'R') || a == "--recursive" || a == "--dereference-recursive")
+    })
+}
+
+/// Hide secret values in the output of a broad search. Names stay visible.
+pub fn redact_search_output(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let _ = i;
+        out.push_str(&redact_line(line));
+    }
+    out
+}
+
+fn redact_line(line: &str) -> String {
+    let mut text = line.to_string();
+    for key in ["authorization:", "Authorization:"] {
+        if let Some(at) = text.find(key) {
+            let start = at + key.len();
+            let rest = text[start..].trim_start();
+            if rest.len() > 8 {
+                let keep = text.len() - rest.len();
+                text.replace_range(keep.., "***");
+                if line.ends_with('\n') && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                return text;
+            }
+        }
+    }
+    if let Some(at) = text.find("sk-ant-") {
+        let end = text[at..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'').map(|n| at + n).unwrap_or(text.len());
+        text.replace_range(at..end, "***");
+    }
+    // KEY=value or KEY: value when the name looks secret.
+    let lower = text.to_lowercase();
+    for needle in ["password", "passwd", "secret", "token", "api_key", "api-key", "apikey"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(needle) {
+            let at = from + at;
+            let after = at + needle.len();
+            let tail = text.get(after..).unwrap_or("");
+            let trimmed = tail.trim_start();
+            if let Some(value) = trimmed.strip_prefix('=').or_else(|| trimmed.strip_prefix(':')) {
+                let value = value.trim_start().trim_matches(|c| c == '"' || c == '\'');
+                if value.len() >= 4 && !value.starts_with("***") && !value.starts_with('$') {
+                    if let Some(pos) = text.find(value) {
+                        text.replace_range(pos..pos + value.len(), "***");
+                    }
+                    break;
+                }
+            }
+            from = after;
+        }
+    }
+    text
+}
+
+/// Every part is a known inspection, even when a secret file still needs a card.
+pub fn inspection(command: &str) -> bool {
+    proven_syntax(command, 0)
+}
+
+fn proven_syntax(command: &str, depth: u8) -> bool {
+    if depth > 3 || command.len() > 8000 {
+        return false;
+    }
+    if ["<( ", "<(", ">(", "\\\n", "$(("].iter().any(|s| command.contains(s)) {
+        return false;
+    }
+    let exact = discard_redirects(command);
+    if unquoted(&exact.to_lowercase()).contains('>') {
+        return false;
+    }
+    let Some(flat) = flatten_substitutions(&exact, depth) else {
+        return false;
+    };
+    segments(&flat).iter().all(|segment| segment_read_only(segment.trim()))
+}
+
+/// Title of the approval card for a host command.
+pub fn approval_title(command: &str) -> &'static str {
+    if inspection(command) || reads_secrets(command) {
+        "Allow this server read? It runs as root."
+    } else {
+        "Allow this server change? It runs as root."
+    }
+}
+
+/// What the bot is told when a server card ends without a yes.
+pub fn approval_refusal(expired: bool, read: bool) -> &'static str {
+    match (expired, read) {
+        (true, true) => "The approval card expired. Nothing was run. Continue with other safe work. Ask again only if this read is still needed.",
+        (true, false) => "The approval card expired. Nothing was run. Continue with other safe work. Do not retry this change unless the owner asks again.",
+        (false, _) => "The owner did not approve this server change. Nothing was run. Do not retry or work around it without a new owner instruction.",
+    }
+}
+
+/// When botd allowed a read and an older root executor refused it.
+pub fn rootd_mismatch(bot_read_only: bool, root_guard: Option<&str>, error: &str) -> Option<String> {
+    if bot_read_only && root_guard != Some(GUARD) && error.contains("needs the owner's approval") {
+        Some("The root executor refused a read that this ZevBot allows. Rebuild and restart zev-rootd so it matches botd, then try again.".into())
+    } else {
+        None
+    }
+}
+
 /// Checks a host command. Read-only means it can run without the owner.
 pub fn review(command: &str) -> Review {
     let low = command.to_lowercase();
@@ -959,8 +1433,7 @@ pub fn review(command: &str) -> Review {
     if goes_live(&spaced) {
         risks.push("deploys or switches a live website");
     }
-    let secret = SECRETS.iter().any(|n| low.contains(n));
-    if secret {
+    if reads_secrets(command) {
         risks.push("may reveal passwords or keys to the AI provider");
     }
     let read_only = proven_read_only(command);
@@ -983,9 +1456,8 @@ pub fn review(command: &str) -> Review {
 /// deletes data, still shows the approval card.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn deploy_step(command: &str) -> bool {
-    let low = command.to_lowercase();
     // No substitutions, redirects or heredocs: what runs must be plain to read.
-    if command.len() > 2000 || ["$", "`", "<", "\\", "*", "?", "{"].iter().any(|c| command.contains(c)) || SECRETS.iter().any(|n| low.contains(n)) {
+    if command.len() > 2000 || ["$", "`", "<", "\\", "*", "?", "{"].iter().any(|c| command.contains(c)) || reads_secrets(command) {
         return false;
     }
     let plain = unquoted(command).replace("2>&1", " ");
@@ -1438,5 +1910,86 @@ mod tests {
         assert!(r.risks.contains(&"stops, restarts or removes services"));
         let detail = approval_detail("rm -rf x", "Owner asked to free space", &r);
         assert!(detail.contains("Affects: Acme") && detail.contains("Risk: deletes files") && detail.contains("Why: Owner asked"));
+    }
+
+    /// The seven host reads from 30 Dec that raised cards and then stalled.
+    #[test]
+    fn todays_seven_reads_run_without_asking() {
+        for c in [
+            r#"grep -rnIlE "ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_AUTH_TOKEN" /home/zevai --include=*.py --include=*.ts --include=*.js --include=*.mjs --include=*.md --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next | head -30"#,
+            r#"grep -rnIlEi "claude-agent-sdk|oauth_token|CLAUDE_CONFIG_DIR|api\.anthropic\.com" /home/zevai --include=*.py --include=*.ts --include=*.js --include=*.mjs --include=*.rs --include=*.go --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=data --exclude-dir=site-packages | head -30"#,
+            r#"grep -nEi "oauth|CLAUDE_CONFIG|anthropic|credential|\"--|\.env\(|env_clear|allowed|disallowed|HOME" /home/zevai/htdocs/zevai.top/server/src/adapters/cli_model.rs | head -120"#,
+            r#"cd /home/zevai/zevbot && git log --oneline | head -5; git status --short | head; find . -name '*.rs' -not -path './target/*' | xargs wc -l | sort -n | tail -60; grep -rnE 'CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_BASE_URL|ANTHROPIC_API_KEY|api\.anthropic\.com' --include=*.rs --include=*.md --include=*.py --include=*.sh --include=*.ts . | grep -v '^./target' | cut -c1-230 | head -50"#,
+            r#"cat /home/zevai/.local/share/zev/data/outputs/9138e57e/work/skills-test/tools/netlock.py; cd /home/zevai/zevbot/server/src; cat sandbox.rs; grep -rln '18080' . ; ls . adapters; ls /home/zevai/.local/share/zev/data; systemctl cat zevai | sed -E 's/(Environment=[^=]*(KEY|TOKEN|SECRET|PASS)[^=]*=).*/\1***/'"#,
+            r#"cd /home/zevai/zevbot/server/src && cat egress.rs; cat bin/zev-egress.rs | head -200; cat pi_provider.rs 2>/dev/null | head -5; grep -nE 'fn |rate_limit|usage' limits.rs | head -40; grep -rnE 'token.json|claude_token|relay|inference_proxy|x-api-key' --include=*.rs . | cut -c1-200 | head -40"#,
+            r#"D=/home/zevai/.local/share/zev/data/outputs/9138e57e/work/skills-test; ls -laR $D/runs/_netlock | head -40; find $D/runs/_netlock -maxdepth 3 -name '*.jsonl' | xargs tail -n 25 | cut -c1-300; cat $D/tools/probe_net.sh; cd /home/zevai/zevbot; ls; ls docs scripts 2>/dev/null; cat .git/HEAD; grep -A3 'remote "origin"' .git/config | sed -E 's#//[^@/]*@#//***@#'; tail -n 25 docs/deploy.md 2>/dev/null; tail -n 3 /home/zevai/.local/share/zev/data/bots/9138e57e/actions.jsonl | cut -c1-500; date"#,
+        ] {
+            assert!(ro(c), "should be read-only: {c}");
+            assert_eq!(every_time(c), None, "always allow covers this read: {c}");
+            assert!(authorize(c, false).is_ok(), "root executor allows this read: {c}");
+        }
+    }
+
+    #[test]
+    fn secret_files_and_writes_still_ask() {
+        for c in [
+            "cat .env",
+            "cat /home/site/app/.env",
+            "cat ~/.ssh/id_rsa",
+            "cat ~/.ssh/id_ed25519",
+            "cat ~/.ssh/id_*",
+            "grep -r PASSWORD /etc",
+            "grep -r password /etc",
+            "grep PASSWORD /home/site/app/.env",
+            "grep -r TOKEN /root/.ssh",
+            "sed -i 's/a/b/' /tmp/x",
+            "sed -i.bak 's/a/b/' /etc/nginx/nginx.conf",
+            "rm -rf /tmp/x",
+            "echo hi > /tmp/x",
+            "find /tmp -name '*.log' | xargs rm",
+            "find /tmp -name '*.log' | xargs rm -f",
+        ] {
+            assert!(!ro(c), "must ask: {c}");
+            assert!(authorize(c, false).is_err(), "must be refused without approval: {c}");
+        }
+        for c in [
+            "cat .env",
+            "cat ~/.ssh/id_rsa",
+            "grep -r PASSWORD /etc",
+            "sed -i 's/a/b/' /tmp/x",
+            "rm -rf /tmp/x",
+            "echo hi > /tmp/x",
+            "find /tmp -name '*.log' | xargs rm",
+        ] {
+            assert!(every_time(c).is_some() || !ro(c), "must still ask: {c}");
+        }
+        assert_eq!(every_time("cat .env"), Some("it may show or change passwords or keys"));
+        assert!(every_time("find /tmp -name '*.log' | xargs rm").is_some());
+        assert!(every_time("sed -i 's/a/b/' /tmp/x").is_none() || !ro("sed -i 's/a/b/' /tmp/x"));
+    }
+
+    #[test]
+    fn search_output_hides_secret_values() {
+        let raw = "TOKEN=super-secret-value\npassword: hunter2xx\nAuthorization: Bearer abcdefghijk\nname only TOKEN\n";
+        let clean = redact_search_output(raw);
+        assert!(!clean.contains("super-secret-value"), "{clean}");
+        assert!(!clean.contains("hunter2xx"), "{clean}");
+        assert!(!clean.contains("abcdefghijk"), "{clean}");
+        assert!(clean.contains("TOKEN="), "{clean}");
+        assert!(broad_search("grep -rn TOKEN /home/site"));
+        assert!(!broad_search("grep -n TOKEN file.rs"));
+    }
+
+    #[test]
+    fn a_read_card_and_an_expired_card_say_what_happened() {
+        assert_eq!(approval_title("cat /home/site/app/.env"), "Allow this server read? It runs as root.");
+        assert_eq!(approval_title("systemctl restart nginx"), "Allow this server change? It runs as root.");
+        assert!(approval_refusal(true, true).contains("expired"));
+        assert!(approval_refusal(true, true).contains("Continue with other safe work"));
+        assert!(!approval_refusal(true, false).contains("did not approve"));
+        assert!(approval_refusal(false, false).contains("did not approve"));
+        assert!(rootd_mismatch(true, None, "This host command can change the server and needs the owner's approval.").is_some());
+        assert!(rootd_mismatch(true, Some(GUARD), "This host command can change the server and needs the owner's approval.").is_none());
+        assert!(rootd_mismatch(false, None, "This host command can change the server and needs the owner's approval.").is_none());
     }
 }

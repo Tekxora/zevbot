@@ -11,7 +11,7 @@ set -a; . ./.env; set +a
 ./target/release/botd
 ```
 
-Fill in `.env` before the third line; [Configuration](configuration.md) explains the settings. The build also makes `botctl`, the bots' command line. Leave it in the same folder as `botd`.
+Fill in `.env` before the third line; [Configuration](configuration.md) explains the settings. The build also makes `botctl`, the bots' command line, and `zev-rootd`, the optional root executor. Leave `botctl` in the same folder as `botd`. When server administration is on, install the new `zev-rootd` and restart that service in the same update as `botd`.
 
 `GET /healthz` answers `{"ok":true}` when the server is up. It needs no login.
 
@@ -87,7 +87,18 @@ Bots without native tools reach ZevBot from their shell:
 - ZevBot was built from a Git copy (`git clone`) without changes of your own, and that copy is where `botd` runs or is named in `ZEV_SOURCE_DIR`;
 - botd's user may write to that folder and to the folder with the programs, and has Git and Rust.
 
-A new version is a GitHub release with a tag such as `v0.2.0`, equal to `version` in `server/Cargo.toml`. It is built in `DATA_DIR/update`, and must start before anything is replaced. The database is copied to `DATA_DIR/backups` first, and the old programs stay as `botd.previous` and so on. To go back, put those in place again. `zev-rootd` belongs to root: update it by hand. Where one click is not possible, the same window says why and shows the commands.
+A new version is a GitHub release with a tag such as `v0.2.0`, equal to `version` in `server/Cargo.toml`. It is built in `DATA_DIR/update`, and must start before anything is replaced. The database is copied to `DATA_DIR/backups` first, and the old programs stay as `botd.previous` and so on. To go back, put those in place again. `zev-rootd` belongs to root: update it by hand in the same window as `botd`, then restart the root executor before `botd`. An old `zev-rootd` can refuse a read that the new `botd` allows. Where one click is not possible, the same window says why and shows the commands.
+
+To update server administration by hand, from the source folder, as root:
+
+```sh
+cargo build --release
+install -o root -g root -m 0755 target/release/zev-rootd /usr/local/sbin/zev-rootd
+systemctl restart zev-rootd
+systemctl restart zevbot
+```
+
+If your unit runs another path, such as a second root executor, replace that binary and restart that unit. Then restart `botd`.
 
 For screens and browsers, go on with [Computer](computer.md).
 

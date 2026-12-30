@@ -33,7 +33,11 @@ Off by default. With `ZEV_SERVER_ADMIN=on` and `zev-rootd` running, a bot can as
 | `ZEV_SWITCH_COMMAND` | Name of the script that switches or rolls back the live version. |
 | `ZEV_PROTECTED` | Your systems, named on approval cards: `shop=My Shop,blog=My Blog`. |
 
-Set the last three for both `botd` and `zev-rootd`.
+Set the last three for both `botd` and `zev-rootd`. Update and restart both programs together ([ADR 0065](adr/0065-read-cards-rootd-and-claude-relay.md)).
+
+## Claude relay for sandbox tests
+
+Off unless a shell or job call sets `claudeRelay`. The sandbox then reaches a local relay. The owner's Claude login stays in `botd`. The relay allows only Anthropic message calls, limits how many requests a test may send, and writes `claude-relay.log` in the data folder without secrets. No extra setting is required.
 
 ## Files in the data folder
 

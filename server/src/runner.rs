@@ -215,6 +215,14 @@ pub fn watch_runs(app: Arc<App>) {
     });
 }
 
+/// How an approval card ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Allowed,
+    Denied,
+    Expired,
+}
+
 #[derive(Clone, Copy)]
 pub enum Action {
     Share,
@@ -1694,11 +1702,24 @@ impl App {
         title: &str,
         detail: Option<&str>,
     ) -> bool {
+        self.approval(bot, action, title, detail).await == Approval::Allowed
+    }
+
+    /// Same as [`Self::approve`], but an expired card is not an owner denial.
+    pub async fn approval(
+        &self,
+        bot: &str,
+        action: Action,
+        title: &str,
+        detail: Option<&str>,
+    ) -> Approval {
         // A server command that could not be undone asks every time, whatever is allowed.
         let every_time = matches!(action, Action::Computer) || matches!(action, Action::Server) && detail.is_some_and(|d| d.contains(crate::server_guard::EVERY_TIME));
         match self.db.permission(action.key(), "ask").as_str() {
-            "allow" if !every_time => return self.action_active(bot),
-            "deny" => return false,
+            "allow" if !every_time => {
+                return if self.action_active(bot) { Approval::Allowed } else { Approval::Denied };
+            }
+            "deny" => return Approval::Denied,
             _ => {}
         }
         let mut question = json!({"type": "file_approval", "title": title, "detail": detail, "action": action.kind(), "state": "pending"});
@@ -1732,18 +1753,23 @@ impl App {
         let allowed = choice == Some(true)
             && self.action_active(bot)
             && self.db.permission(action.key(), "ask") != "deny";
-        question["state"] = json!(if allowed {
-            "approved"
+        let outcome = if allowed {
+            Approval::Allowed
         } else if choice == Some(false) {
-            "denied"
+            Approval::Denied
         } else {
-            "expired"
+            Approval::Expired
+        };
+        question["state"] = json!(match outcome {
+            Approval::Allowed => "approved",
+            Approval::Denied => "denied",
+            Approval::Expired => "expired",
         });
         self.db.set_question(message.id, &question);
         if let Some(message) = self.db.message(message.id) {
             self.push_message(&message);
         }
-        allowed
+        outcome
     }
 
     pub fn decide_approval(
@@ -2589,7 +2615,7 @@ fn server_admin_prompt(bot: &Bot) -> String {
 ## Server administration (owner's rules, always in force)
 - server_shell runs commands as root on the whole host: every website, service, database and file. The isolated shell tool stays for your own scratch work.
 - Do exactly what the owner asked and nothing more. No extra fixes, clean-ups, upgrades, restarts or "while I'm here" changes. Suggest extras in chat and wait.
-- Inspect freely with read-only commands, including a read-only Python SQLite query, ffprobe, and a pipe into a read-only tool. Before any change or deletion that touches a live website, a user's account or data, MySQL, nginx, CloudPanel, SSL, cron, firewall, SSH, system services or ZevBot itself: first tell the owner in their language exactly what will change, what could break, and how you will undo it. Then call server_shell. If they set server changes to always allow, ordinary changes follow that setting; what cannot be undone still shows a card. Unless they already told you to deploy, wait for that card when it appears.
+- Inspect freely with read-only commands, including a read-only Python SQLite query, ffprobe, a pipe into a read-only tool, a search whose pattern names a token, and sed that only prints to stdout. If a server card expires, continue other safe work; do not treat the expiry as a denial. Before any change or deletion that touches a live website, a user's account or data, MySQL, nginx, CloudPanel, SSL, cron, firewall, SSH, system services or ZevBot itself: first tell the owner in their language exactly what will change, what could break, and how you will undo it. Then call server_shell. If they set server changes to always allow, ordinary changes follow that setting; what cannot be undone still shows a card. Unless they already told you to deploy, wait for that card when it appears.
 - Deploying: never push to live, merge or deploy unless the owner said so. If they only asked for the change, finish it, show them (preview link or screenshots) and ask. If they already said to deploy in this task ("make the changes and deploy"), that is their permission: do not ask again or wait for a card, pass their exact words as owner_permission to repo push, the github pull request and merge calls, and server_shell. If they said to ask first or not to deploy, stop before the push to live and ask, whatever they allowed earlier.
 - A deploy must never lose anyone's data: back up what you change, use only additive database changes (new tables, columns, indexes), never delete, reset, reseed or overwrite user data, uploads or databases, and roll back if a health check fails.
 - If an order could endanger other parts of the server (for example deleting a folder, a database, a user or a service that others use), warn once with the concrete risk and ask a yes/no question block. Proceed only after the owner confirms. If they confirm, do exactly that. Do not ask again for the same confirmation.

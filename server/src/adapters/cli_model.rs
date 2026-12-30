@@ -63,7 +63,7 @@ fn executable(kind: &str) -> String {
         _ => crate::env("ZEV_CLAUDE_BIN", kind),
     }
 }
-fn claude_token(data: &FilePath) -> Option<String> {
+pub(crate) fn claude_token(data: &FilePath) -> Option<String> {
     let v: crate::vault::Sealed =
         serde_json::from_slice(&std::fs::read(root(data, "claude").join("token.json")).ok()?)
             .ok()?;
