@@ -43,7 +43,7 @@ pub const SUMMARY_PREFIX: &str = "[Summary of earlier work in this run]";
 /// Starts an owner instruction given while the run works; it always survives summaries.
 pub const OVERRIDE_PREFIX: &str = "OWNER OVERRIDE";
 /// Instructions for the call that writes the rolling summary.
-pub const SUMMARIZER: &str = "You condense an AI coding agent's work log so it can continue the SAME task with less context. You are given the owner's task, the agent's plan, the run facts the runtime verified (files changed, files read, skills, checks, failures), the working copy's git status and diff stat, and the log of the steps being folded. Write plain text in English, at most 450 words, with exactly these headings: Goal: (the owner's task in your own words, never inferred from a branch name), Done: (verified results, root causes with file:line, decisions), Files: (changed files and what changed; files read with the line ranges and a one-line gist each of what they showed), Checks: (commands and results, exact errors), Open: (blockers, reviewer points, failed approaches not to repeat), Next: (the very next concrete step). Keep exact paths, branch names, PR numbers and error messages. Never write tool calls, XML, DSML or function-call markup: you cannot call tools here. No preamble.";
+pub const SUMMARIZER: &str = "You condense an AI coding agent's work log so it can continue the SAME task with less context. You are given the owner's task, the agent's plan, the run facts the runtime verified (files changed, files read, skills, checks, failures), the working copy's git status and diff stat, and the log of the steps being folded. Write plain text in English, at most 900 words, with exactly these headings: Goal: (the owner's task in your own words, never inferred from a branch name), Done: (verified results, root causes with file:line, decisions), Files: (every file or folder made or changed and what it holds; files read, a one-line gist each), Checks: (commands and results, exact errors), Open: (blockers, reviewer points, failed approaches not to repeat), Next: (the very next concrete step). When the log begins with an earlier summary, carry over everything in it that still holds. Keep exact paths, settings, ids, times, branch names, PR numbers and error messages. Never write tool calls, XML, DSML or function-call markup: you cannot call tools here. No preamble.";
 /// Sent once more when a summary came back unusable.
 pub const SUMMARIZER_RETRY: &str = "Your previous answer was not a summary (it contained tool-call markup or lacked the headings). You cannot call tools now. Write only the plain-text summary with the headings Goal:, Done:, Files:, Checks:, Open:, Next:.";
 
@@ -163,6 +163,11 @@ const SHORTEN_BATCH_CHARS: usize = 120_000;
 /// more characters sent.
 /// Returns how many were shortened.
 pub fn shorten_old_tool_output(history: &mut [Value]) -> usize {
+    shorten_except(history, &[])
+}
+
+/// The same, leaving the results at `open` whole: the files the run works with.
+pub fn shorten_except(history: &mut [Value], open: &[usize]) -> usize {
     let tools: Vec<usize> = (0..history.len())
         .filter(|&i| history[i]["role"] == "tool")
         .collect();
@@ -172,7 +177,7 @@ pub fn shorten_old_tool_output(history: &mut [Value]) -> usize {
         .skip(TOOL_KEEP_RECENT)
         .copied()
         .filter(|&i| {
-            history[i]["content"]
+            !open.contains(&i) && history[i]["content"]
                 .as_str()
                 .is_some_and(|t| t.chars().count() > TOOL_KEEP_CHARS)
         })
@@ -245,7 +250,12 @@ fn changed(name: &str, args: &Value) -> Option<String> {
 /// tokens, much of it reasoning of earlier rounds and repeated build logs. Happens in batches of
 /// `STALE_BATCH_CHARS` so the cached prefix stays stable between them. Returns the characters
 /// reclaimed.
+#[cfg(test)]
 pub fn trim_stale(history: &mut [Value], from: usize) -> usize {
+    trim_stale_except(history, from, &[])
+}
+
+pub fn trim_stale_except(history: &mut [Value], from: usize, open: &[usize]) -> usize {
     let calls = calls_by_id(history);
     let tools: Vec<usize> = (from..history.len()).filter(|&i| history[i]["role"] == "tool").collect();
     let Some(&cutoff) = tools.iter().rev().nth(TOOL_KEEP_RECENT.saturating_sub(1)) else { return 0 };
@@ -268,6 +278,7 @@ pub fn trim_stale(history: &mut [Value], from: usize) -> usize {
         }
     }
     let mut plan: Vec<(usize, &'static str, String)> = Vec::new();
+    logs.retain(|i| !open.contains(i));
     let recent_logs: Vec<usize> = logs.iter().rev().take(LOGS_KEEP_RECENT).copied().collect();
     for &i in logs.iter().filter(|i| **i < cutoff && !recent_logs.contains(i)) {
         let text = history[i]["content"].as_str().unwrap_or_default();
@@ -372,7 +383,13 @@ pub fn digest(span: &[Value], max: usize) -> String {
     for m in span {
         let role = m["role"].as_str().unwrap_or("user");
         let text = text_of(m);
-        if !text.trim().is_empty() {
+        if text.starts_with(OPEN_PREFIX) {
+            continue;
+        }
+        if text.starts_with(SUMMARY_PREFIX) {
+            // The memory of all earlier folds: whole, or every fold forgets most of the last one.
+            out.push_str(&format!("{}\n", head_tail(text.trim(), 16_000)));
+        } else if !text.trim().is_empty() {
             out.push_str(&format!("{role}: {}\n", head_tail(text.trim(), 1200)));
         }
         for call in m["tool_calls"].as_array().into_iter().flatten() {
@@ -386,14 +403,125 @@ pub fn digest(span: &[Value], max: usize) -> String {
     head_tail(&out, max)
 }
 
-/// Replaces the span with the summary, keeping the owner's overrides from it word for word.
-pub fn fold(history: &mut Vec<Value>, (start, end): (usize, usize), summary: &str) {
+/// Starts a file's text that a summary keeps, so the run goes on without reading it again.
+pub const OPEN_PREFIX: &str = "[File still open, as you last read it; unchanged since]";
+
+/// The words of a shell command that name files with an extension.
+fn named_files(command: &str) -> Vec<String> {
+    command
+        .split(|c: char| c.is_whitespace() || "\"'`;|&()<>=,".contains(c))
+        .filter_map(|w| {
+            let base = w.rsplit('/').next()?;
+            let (stem, ext) = base.rsplit_once('.')?;
+            (!stem.is_empty() && !stem.contains('*') && (1..=6).contains(&ext.len()) && ext.chars().all(char::is_alphanumeric) && ext.chars().any(char::is_alphabetic)).then(|| base.to_string())
+        })
+        .collect()
+}
+
+/// The files a call shows, when showing files is what it does.
+fn shows(name: &str, args: &Value) -> Vec<String> {
+    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    match name {
+        "edit" => viewed(name, args).iter().map(|p| base(p)).collect(),
+        "file" if args["operation"] == "read" => args["source"].as_str().or(args["path"].as_str()).map(base).into_iter().collect(),
+        "shell" => {
+            let command = args["command"].as_str().unwrap_or("");
+            command
+                .split(['\n', ';', '&', '|'])
+                .filter(|s| matches!(s.trim_start_matches(|c: char| c.is_whitespace() || c == '(' || c == '{').split_whitespace().next(), Some("cat" | "sed" | "head" | "tail" | "nl")))
+                .flat_map(named_files)
+                .filter(|f| !f.ends_with(".log"))
+                .collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// Whether a call may have changed the file.
+fn rewrites(name: &str, args: &Value, file: &str) -> bool {
+    match name {
+        "edit" => changed(name, args).is_some_and(|p| p.rsplit('/').next() == Some(file)),
+        "file" => args["operation"] != "read" && args.to_string().contains(file),
+        "shell" | "job" => {
+            let c = args["command"].as_str().unwrap_or("");
+            ["git checkout", "git apply", "git pull", "git merge", "git reset", "git stash", "patch "].iter().any(|w| c.contains(w))
+                || c.contains(file)
+                    && (["sed -i", "perl -pi", "perl -i", "tee ", "write", "'w'", "\"w\"", "mv ", "cp ", "rm ", "prettier", "--fix"].iter().any(|w| c.contains(w))
+                        || c.match_indices('>').any(|(i, _)| c[i + 1..].trim_start_matches('>').split_whitespace().next().is_some_and(|t| t.contains(file))))
+        }
+        _ => false,
+    }
+}
+
+/// The results from `from` on that hold the files the run works with, as they are now: the newest
+/// reading of each, unchanged since, up to `max` characters. A fold keeps them, because a run
+/// that loses its files reads them all again, fills up and is folded again.
+pub fn open_files(history: &[Value], from: usize, max: usize) -> Vec<usize> {
+    let calls = calls_by_id(history);
+    let end = history.len().saturating_sub(SUMMARY_KEEP).max(from);
+    let mut later: Vec<&(String, Value)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let (mut left, mut open) = (max, Vec::new());
+    for i in (from..history.len()).rev() {
+        let kept_before = text_of(&history[i]).strip_prefix(OPEN_PREFIX).and_then(|t| t.lines().next()).map(named_files);
+        let call = history[i]["tool_call_id"].as_str().and_then(|id| calls.get(id));
+        let files = kept_before.unwrap_or_else(|| call.map(|(n, a)| shows(n, a)).unwrap_or_default());
+        let fresh = !files.is_empty() && !files.iter().any(|f| later.iter().any(|(n, a)| rewrites(n, a, f)));
+        later.extend(call);
+        if !fresh {
+            continue;
+        }
+        let text = output_of(&history[i]);
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.len() > 12).collect();
+        let new = lines.iter().filter(|l| !seen.contains(**l)).count();
+        // Mostly in a newer reading already, or too short to matter.
+        if text.len() < 400 || new * 10 < lines.len() * 3 {
+            continue;
+        }
+        if i < end {
+            if text.len() > left {
+                continue;
+            }
+            left -= text.len();
+            open.push(i);
+        }
+        seen.extend(lines.into_iter().map(str::to_string));
+    }
+    open.reverse();
+    open
+}
+
+/// What a result says, without its JSON wrapping.
+fn output_of(m: &Value) -> String {
+    let text = text_of(m);
+    let parsed: Option<Value> = (m["role"] == "tool").then(|| serde_json::from_str(&text).ok()).flatten();
+    parsed.and_then(|v| ["output", "content", "text"].iter().find_map(|k| v[*k].as_str().map(str::to_string))).unwrap_or(text)
+}
+
+/// The kept files as messages for after the summary, each under the call that read it.
+pub fn open_messages(history: &[Value], open: &[usize]) -> Vec<Value> {
+    let calls = calls_by_id(history);
+    open.iter()
+        .map(|&i| {
+            let Some((name, args)) = history[i]["tool_call_id"].as_str().and_then(|id| calls.get(id)) else {
+                return history[i].clone();
+            };
+            let how = args["command"].as_str().map(str::to_string).unwrap_or_else(|| format!("{name} {}", shows(name, args).join(" ")));
+            json!({"role":"user","content":format!("{OPEN_PREFIX} $ {}\n{}", one_line(&how, 600), output_of(&history[i]))})
+        })
+        .collect()
+}
+
+/// Replaces the span with the summary and the files kept open, keeping the owner's overrides
+/// from it word for word.
+pub fn fold(history: &mut Vec<Value>, (start, end): (usize, usize), summary: &str, files: Vec<Value>) {
     let kept: Vec<Value> = history[start..end]
         .iter()
         .filter(|m| m["role"] == "user" && text_of(m).starts_with(OVERRIDE_PREFIX))
         .cloned()
         .collect();
     let mut replacement = vec![json!({"role":"user","content":format!("{SUMMARY_PREFIX}\n{summary}")})];
+    replacement.extend(files);
     replacement.extend(kept);
     history.splice(start..end, replacement);
 }
@@ -446,6 +574,49 @@ mod tests {
         assert!(sizes[0] < 4200 && sizes[3] < 4200, "{sizes:?}");
         assert_eq!(&sizes[4..], &[30_000, 30_000, 30_000, 30_000, 2, 30_000]);
         assert!(history[2]["content"].as_str().unwrap().contains("26000 characters shortened"));
+    }
+
+    #[test]
+    fn a_fold_keeps_the_newest_unchanged_reading_of_each_open_file() {
+        let file = |name: &str, v: usize| (0..60).map(|l| format!("const {name}_{l} = value of version {v};")).collect::<Vec<_>>().join("\n");
+        let mut history = vec![json!({"role":"system","content":"s"}), json!({"role":"user","content":"task"})];
+        let mut n = 0;
+        let mut call = |h: &mut Vec<Value>, name: &str, args: Value, out: String| {
+            n += 1;
+            h.push(json!({"role":"assistant","content":"","tool_calls":[{"id":format!("k{n}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]}));
+            h.push(json!({"role":"tool","tool_call_id":format!("k{n}"),"content":json!({"output":out}).to_string()}));
+        };
+        let sh = |c: &str| json!({"command":c});
+        call(&mut history, "shell", sh("cd /w; (cat hero.js | head -c 9000; echo) 2>&1; true"), file("hero", 1));
+        call(&mut history, "shell", sh("cd /w; cat stage.js"), file("stage", 1));
+        call(&mut history, "shell", sh("cd /w; cat lib.js; ls"), file("lib", 1));
+        call(&mut history, "shell", sh("cd /w; sed -i s/1/2/ stage.js"), "ok".into());
+        call(&mut history, "edit", json!({"operation":"view","path":"/w/engine.js"}), file("engine", 1));
+        call(&mut history, "shell", sh("ls; (head -c 9000 hero.js; echo) 2>&1"), file("hero", 1));
+        call(&mut history, "shell", sh("tail -40 build.log"), file("noise", 1));
+        for i in 0..SUMMARY_KEEP {
+            call(&mut history, "shell", sh(&format!("ls {i}")), "x".into());
+        }
+        let open = open_files(&history, 2, 100_000);
+        let kept = open_messages(&history, &open);
+        let all = kept.iter().map(text_of).collect::<Vec<_>>().join("\n");
+        assert_eq!(kept.len(), 3, "{all}");
+        assert!(all.contains("hero_5") && all.contains("lib_5") && all.contains("engine_5"), "{all}");
+        assert!(!all.contains("stage_5") && !all.contains("noise_5"), "changed later, or a log");
+        assert!(kept.iter().all(|m| text_of(m).starts_with(OPEN_PREFIX) && !text_of(m).contains("{\"output")));
+        // The next fold carries them on, until one is changed; the last summary goes in whole.
+        let span = (2, history.len() - SUMMARY_KEEP);
+        fold(&mut history, span, &format!("Goal: film.\n{}THE END OF THE SUMMARY{}", "d".repeat(4000), "e".repeat(4000)), kept);
+        call(&mut history, "shell", sh("cd /w; python3 -c \"open('lib.js','w').write('')\""), "ok".into());
+        for i in 0..SUMMARY_KEEP {
+            call(&mut history, "shell", sh(&format!("ls b{i}")), "x".into());
+        }
+        let again: String = open_messages(&history, &open_files(&history, 2, 100_000)).iter().map(text_of).collect();
+        assert!(again.contains("hero_5") && again.contains("engine_5") && !again.contains("lib_5"));
+        assert_eq!(again.matches(OPEN_PREFIX).count(), 2);
+        let log = digest(&history[2..], 100_000);
+        assert!(log.contains("THE END OF THE SUMMARY") && !log.contains("hero_5"));
+        assert!(open_files(&history, 2, 100).is_empty(), "never more than its share");
     }
 
     /// Characters a prefix cache cannot serve over a run: per request, what follows the longest
@@ -630,7 +801,7 @@ mod tests {
         let log = digest(&history[span.0..span.1], 10_000);
         assert!(log.contains("call shell: {\"command\":\"ls 0\"}") && log.contains("tool: result 0"));
         let before = history.len();
-        fold(&mut history, span, "Goal: fix. Next: PR.");
+        fold(&mut history, span, "Goal: fix. Next: PR.", vec![]);
         assert_eq!(history[2]["content"], format!("{SUMMARY_PREFIX}\nGoal: fix. Next: PR."));
         assert!(history[3]["content"].as_str().unwrap().starts_with(OVERRIDE_PREFIX));
         assert_eq!(history[4]["role"], "assistant");

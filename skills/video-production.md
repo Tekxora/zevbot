@@ -48,3 +48,12 @@ Stills and tests under 3 minutes stay in `shell`. If `gpu` says no GPU is availa
 
 ## 8. Get better
 Keep what you learn in memory: what the owner approved or changed, and why, per brand. Before the next video read it and apply it. A lesson about one brand is not a rule for another.
+
+## 9. Long videos made with code: finish fast
+A long video is late because of reading, repeated checks and waiting for a yes, hardly ever because of the render. When the script and voice are ready, the next thing you make is a scene.
+1. **Read once.** Keep a `KIT.md` beside the shared code: every function a scene may call, its parameters, one short example, known traps, the exact render commands. If it exists, read it instead of the source files; if not, write it right after your first full reading and correct it when the kit changes. Open a source file only to change it.
+2. **Reuse the kit.** Stage, lights, camera, keys, type, stamps, boards, transitions and sound mixing come from the last approved video. New for each video: script, scene order, clips, colours and the few objects only it needs. Never rebuild a set-up that works; a new version folder holds only what changes.
+3. **One scene, one file.** Write 2 or 3 scenes, render a few low-resolution stills of them together, fix what is wrong, go on. Start the full-quality render of finished scenes in the background while you write the next ones. A fix renders only its own scene again.
+4. **Save as you go.** After each scene add one line to `PROGRESS.md`: scene, file, start and end time, state. After a pause go on from its last line; finished scenes are not checked again.
+5. **Two checks, not twenty.** Stills while a scene is made, then one full pass of section 7 on the finished file. Fix everything it shows in one round and look again only at the changed seconds. Skip frame-difference sheets, side-by-side sheets and new style samples for a style the owner already approved, unless the owner asked for them.
+6. **Do not stop for a yes you have.** An approved script and style are the go for the whole video. Settle small choices yourself and list them in the final message. Ask only when the answer changes the video and nothing else can go on meanwhile.

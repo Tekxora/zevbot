@@ -819,6 +819,9 @@ impl TurnUsageTracker {
                 self.record_usage(id_ref.as_deref(), &v["message"]["usage"], emit);
             }
             "result" => {
+                for (model, u) in v["modelUsage"].as_object().into_iter().flatten() {
+                    crate::room::learn(model, u["contextWindow"].as_u64().unwrap_or(0));
+                }
                 let (inp, read, out) = extract_result_usage(v);
                 // The turn is over; Antigravity numbers its next steps from the start again.
                 self.input_ids.clear();

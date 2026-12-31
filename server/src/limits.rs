@@ -89,6 +89,59 @@ pub fn begins_again(message: i64) -> bool {
     begun().lock().unwrap().remove(&message)
 }
 
+/// Steps of a run kept per bot this long at most.
+const STEPS_KEPT: Duration = Duration::from_secs(14 * 86_400);
+
+fn steps_dir(app: &App, bot: &str) -> std::path::PathBuf {
+    app.bot_dir(bot).join("paused")
+}
+
+/// The steps kept for a message, when one run alone was cut off while working on it: with
+/// several, nobody can tell which run goes on with which.
+fn kept(app: &App, bot: &str, message: i64) -> Option<std::path::PathBuf> {
+    let mut found = std::fs::read_dir(steps_dir(app, bot)).ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("{message}-"))));
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+/// Keeps what a run did and read before the limit cut it off, so that it goes on from there and
+/// does not find everything out again.
+pub fn keep_steps(app: &App, bot: &str, message: i64, steps: &[serde_json::Value]) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if steps.is_empty() {
+        return;
+    }
+    let dir = steps_dir(app, bot);
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > STEPS_KEPT)) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let path = dir.join(format!("{message}-{}.json", crate::agents::lane().unwrap_or_else(|| "main".into())));
+    let saved = serde_json::to_vec(steps).map_err(|e| e.to_string()).and_then(|bytes| {
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())
+    });
+    if let Err(e) = saved {
+        let _ = std::fs::remove_file(&path);
+        eprintln!("bot {bot}: could not keep the steps before the limit: {e}");
+    }
+}
+
+/// The steps kept for this message, once.
+pub fn take_steps(app: &App, bot: &str, message: i64) -> Option<Vec<serde_json::Value>> {
+    let path = kept(app, bot, message)?;
+    let steps = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let _ = std::fs::remove_file(path);
+    steps
+}
+
+/// The owner stopped the work: nothing goes on from there.
+pub fn forget_steps(app: &App, bot: &str) {
+    let _ = std::fs::remove_dir_all(steps_dir(app, bot));
+}
+
 pub fn fresh(bot: &str) {
     hits().lock().unwrap().remove(bot);
 }
@@ -155,9 +208,9 @@ pub fn pause(app: &App, bot: &str, msg: &Message, now: u64) -> bool {
         }
         already
     });
-    // A routine running again and again during the same pause must not repeat the news.
-    // Nor do several sub-agents working on one message.
-    if told || already && msg.role != "user" && msg.role != "peer" {
+    // The owner hears it once per pause: not again for a routine, for a second request of a
+    // teammate that was waiting, or for several sub-agents on one message.
+    if told || already && msg.role != "user" {
         return true;
     }
     let en = app.in_english(bot);
@@ -252,6 +305,11 @@ async fn resume(app: &Arc<App>, id: &str, p: Pause) {
         return;
     }
     let m = app.db.add_message(id, "resume", &resume_prompt(&messages), None, false, Some("queued"));
+    // One unfinished request goes on with its own steps.
+    let mut with_steps = p.messages.iter().filter_map(|old| kept(app, id, *old));
+    if let (Some(path), None) = (with_steps.next(), with_steps.next()) {
+        let _ = std::fs::rename(&path, path.with_file_name(format!("{}-main.json", m.id)));
+    }
     app.enqueue(m);
 }
 
@@ -314,6 +372,24 @@ mod tests {
         assert_eq!(load(&app)[&bot.id].at, 1200);
         clear(&app, &bot.id);
         assert!(!load(&app).contains_key(&bot.id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_steps_before_a_limit_are_there_once_afterwards() {
+        let dir = std::env::temp_dir().join(format!("zev-limits-test-{}", crate::short_id()));
+        let app = crate::ai::tests::app(&dir);
+        let steps = vec![serde_json::json!({"role":"assistant","content":"read hero.js"})];
+        assert!(take_steps(&app, "b", 7).is_none());
+        keep_steps(&app, "b", 7, &steps);
+        keep_steps(&app, "b", 70, &steps);
+        assert_eq!(take_steps(&app, "b", 7), Some(steps.clone()));
+        assert!(take_steps(&app, "b", 7).is_none(), "only once");
+        keep_steps(&app, "b", 8, &steps);
+        crate::agents::in_lane("x", async { keep_steps(&app, "b", 8, &steps) }).await;
+        assert!(take_steps(&app, "b", 8).is_none(), "two runs on one message");
+        forget_steps(&app, "b");
+        assert!(take_steps(&app, "b", 70).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

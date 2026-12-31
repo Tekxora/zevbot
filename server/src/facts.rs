@@ -299,7 +299,7 @@ impl RunFacts {
         }
         if !self.reads.is_empty() {
             let reads: Vec<String> = self.reads.iter().map(|(p, r)| format!("{p} [{}]", r.iter().cloned().collect::<Vec<_>>().join(", "))).collect();
-            lines.push(format!("- Files read (their contents left the context; re-read only exact ranges you need): {}", reads.join("; ")));
+            lines.push(format!("- Files read (files kept open below are current: do not read those again; of the others re-read only exact ranges you need): {}", reads.join("; ")));
         }
         for c in &self.checks {
             let state = match c.passed { Some(true) => "passed", Some(false) => "FAILED", None => "ran" };

@@ -14,7 +14,8 @@ const PLAN_AFTER_CALLS: usize = 20;
 /// Single reads in a row, after the plan and without a change, before reads carry a warning.
 /// Batched reads (several files or ranges in one call) do not count.
 const READ_BUDGET: usize = 8;
-/// Past this many times the budget, single reads are refused: a real loop, not a lookup.
+/// Past this many times the budget, a read made before without a change since is refused: a real
+/// loop. A read of something new always runs, however long the work takes.
 const HARD_FACTOR: usize = 2;
 /// Time after the plan without any change before the run is steered; twice as long while the
 /// active step is investigation.
@@ -30,7 +31,7 @@ const BATCH_GRACE: usize = 2;
 const MILESTONE_GAP: Duration = Duration::from_secs(8 * 60);
 
 pub const STEER: &str = "No file has changed for several minutes since your plan. Do not restate the root cause. Mark the plan step you are on and make the next change now in this same reply (edit with check), or run the test that decides it. Use what you already found (the summary and the run facts list what you read); re-read only the exact line ranges you will change. Ask the owner only if something essential is unknown.";
-pub const READS_USED: &str = "Read refused: far too many single reads in a row without a change, which looks like a loop. This read was not run. Make the change you have the evidence for, run a test or build, or read in ONE batched call (edit view with paths and line ranges).";
+pub const READS_USED: &str = "Read refused: you made this exact read before and nothing has changed since, so its result is already above. Make the change you have the evidence for, run a test or build, or read something you have not seen.";
 pub const READS_WARNING: &str = "Many single reads in a row without a change. Batch the remaining reads into one edit view with paths and line ranges (or use outline and symbol), then make the change.";
 /// The stall steer for a run with no code work (browser, Gmail, Search Console, research):
 /// "no file has changed" means nothing there, and the usual cause is doing more than was asked.
@@ -131,6 +132,8 @@ pub struct Momentum {
     planned: bool,
     told_to_plan: bool,
     reads: usize,
+    /// Reads made since the last change or summary.
+    seen: HashSet<String>,
     changed: bool,
     investigating: bool,
     /// When the plan was posted or the last change made.
@@ -175,6 +178,7 @@ impl Momentum {
         self.reads = 0;
         self.repeats = 0;
         self.idle_rounds = 0;
+        self.seen.clear();
         self.calls.clear();
     }
 
@@ -201,7 +205,13 @@ impl Momentum {
     pub fn call_at(&mut self, name: &str, args: &Value, now: Instant) {
         self.succeeded += 1;
         self.coding |= coding(name, args);
-        let first = self.calls.insert(format!("{name}:{args}"));
+        let key = format!("{name}:{args}");
+        if changes(name, args) {
+            self.seen.clear();
+        } else if reads(name, args) {
+            self.seen.insert(key.clone());
+        }
+        let first = self.calls.insert(key);
         let progress = if name == "plan" {
             !std::mem::replace(&mut self.planned, true)
         } else {
@@ -223,8 +233,8 @@ impl Momentum {
         }
     }
 
-    /// Why a call must not run: after the plan, single reads stop at `HARD_FACTOR` times the
-    /// read budget; a batched read gets a little more.
+    /// Why a call must not run: after the plan, a read repeated word for word stops at
+    /// `HARD_FACTOR` times the read budget; a batched read gets a little more.
     pub fn refusal(&self, name: &str, args: &Value) -> Option<&'static str> {
         let hard = self.read_budget() * HARD_FACTOR;
         let over = if batched(name, args) {
@@ -232,7 +242,7 @@ impl Momentum {
         } else {
             self.reads >= hard
         };
-        (self.planned && over && reads(name, args)).then_some(READS_USED)
+        (self.planned && over && reads(name, args) && self.seen.contains(&format!("{name}:{args}"))).then_some(READS_USED)
     }
 
     /// A soft warning added to a read's result once the read budget is spent: the read still runs.
@@ -504,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn after_the_plan_single_reads_warn_then_refuse_until_a_change() {
+    fn after_the_plan_single_reads_warn_and_only_a_repeated_one_is_refused() {
         let mut m = Momentum::default();
         for i in 0..READ_BUDGET * HARD_FACTOR + 3 {
             assert_eq!(m.refusal("shell", &read("a.ts")), None, "no plan yet ({i})");
@@ -522,11 +532,12 @@ mod tests {
             m.call("shell", &read(&format!("more{i}.ts")));
         }
         let view = json!({"operation":"view","path":"/tmp/app/a.ts"});
-        assert_eq!(m.refusal("shell", &read("a.ts")), Some(READS_USED));
-        assert_eq!(m.refusal("edit", &view), Some(READS_USED));
+        assert_eq!(m.refusal("shell", &read("1.ts")), Some(READS_USED), "read before, nothing changed");
+        assert_eq!(m.refusal("shell", &read("a.ts")), None, "something new is always readable");
+        assert_eq!(m.refusal("edit", &view), None);
         assert_eq!(m.refusal("shell", &json!({"command":"npx tsc --noEmit"})), None);
         m.call("edit", &json!({"operation":"replace","path":"/tmp/app/a.ts"}));
-        assert_eq!(m.refusal("edit", &view), None, "a change restores the budget");
+        assert_eq!(m.refusal("shell", &read("1.ts")), None, "a change restores the budget");
     }
 
     #[test]
@@ -544,10 +555,10 @@ mod tests {
         for i in 0..READ_BUDGET * HARD_FACTOR {
             m.call("shell", &read(&format!("{i}.ts")));
         }
-        assert_eq!(m.refusal("shell", &read("a.ts")), Some(READS_USED));
+        assert_eq!(m.refusal("shell", &read("1.ts")), Some(READS_USED));
         assert_eq!(m.refusal("edit", &batch), None, "a batched read gets grace");
         m.after_summary();
-        assert_eq!(m.refusal("shell", &read("a.ts")), None, "the summary removed what was read");
+        assert_eq!(m.refusal("shell", &read("1.ts")), None, "the summary removed what was read");
         assert_eq!(m.warning("shell", &read("a.ts")), None);
         // Before the first change the investigation budget applies.
         let mut m = planned();

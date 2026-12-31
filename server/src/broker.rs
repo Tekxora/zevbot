@@ -25,7 +25,7 @@ pub fn enabled() -> bool {
 /// Tool calls run from one model response; extra calls get an error result instead of failing the task.
 const MAX_CALLS_PER_RESPONSE: usize = 32;
 /// Consecutive failed actions before the segment pauses with a report. Guards against loops.
-const MAX_CONSECUTIVE_FAILURES: usize = 8;
+const MAX_CONSECUTIVE_FAILURES: usize = 20;
 
 /// Model rounds in one work segment. `ZEV_MAX_TOOL_ROUNDS` unset, invalid, or 0: unlimited (None)
 /// so long 10-20+ hour runs never stop artificially; an explicit positive integer caps rounds.
@@ -53,14 +53,12 @@ fn history_budget(model: &str) -> usize {
         model,
     )
 }
-/// A characters-to-tokens guess is off by half for Roman Urdu, code and pictures. Once a session
-/// has really read more than this, the older steps are folded whatever the guess says.
-const SESSION_TOKENS: u64 = 150_000;
-fn measured_budget(budget: usize, size: usize, read_tokens: u64) -> usize {
-    if read_tokens <= SESSION_TOKENS {
-        return budget;
-    }
-    budget.min((size as u64 * SESSION_TOKENS / read_tokens) as usize)
+/// The run's own room: starts at the budget above and grows with the job (see `room`).
+fn room_for(model: &str) -> crate::room::Room {
+    let number = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<usize>().ok());
+    let fixed = number("ZEV_HISTORY_MAX_CHARS").is_some_and(|n| n >= 20_000);
+    let window = number("ZEV_CONTEXT_TOKENS").filter(|n| *n >= 8_000).unwrap_or_else(|| context_window(model));
+    crate::room::Room::new(window as u64, history_budget(model), fixed)
 }
 fn budget_from(fixed: Option<&str>, tokens: Option<&str>, cap: Option<&str>, model: &str) -> usize {
     let number = |v: Option<&str>| v.and_then(|v| v.trim().parse::<usize>().ok());
@@ -74,8 +72,13 @@ fn budget_from(fixed: Option<&str>, tokens: Option<&str>, cap: Option<&str>, mod
 }
 /// The context window, in tokens, of models whose name is known; 128k otherwise.
 fn context_window(model: &str) -> usize {
+    if let Some(window) = crate::room::reported(model) {
+        return window as usize;
+    }
     let m = model.to_lowercase();
-    if m.contains("deepseek-v4") || m.contains("gemini-1.5") || m.contains("gemini-2") || m.contains("gpt-4.1") || m.contains("grok-4") || m.contains("qwen3-coder") {
+    // Opus and Sonnet sessions have read 424k tokens in one request; Haiku holds 200k.
+    let big_claude = m.starts_with("claude/") && !m.contains("haiku");
+    if big_claude || m.contains("deepseek-v4") || m.contains("gemini") || m.contains("gpt-4.1") || m.contains("grok-4") || m.contains("qwen3-coder") {
         1_048_576
     } else if m.contains("claude") || m.contains("gpt-5") || m.contains("o3") || m.contains("o4") {
         200_000
@@ -168,11 +171,13 @@ fn compact_with_hysteresis(
             }
         }
     };
-    // Pass 1: Shorten old non-protected content down to low_water (not just budget!).
+    // Pass 1: Shorten old non-protected content down to low_water (not just budget!). The summary
+    // of earlier work stays, and briefs from the chat before the task keep far more.
+    let summary = |m: &Value| m["content"].as_str().is_some_and(|t| t.starts_with(context::SUMMARY_PREFIX));
     for (role, keep) in [("tool", 400), ("assistant", 1500), ("user", 1500), ("tool", 80)] {
         for i in 1..end {
-            if history[i]["role"] == role && !protected.contains(&i) {
-                shorten(&mut history[i], keep);
+            if history[i]["role"] == role && !protected.contains(&i) && !summary(&history[i]) {
+                shorten(&mut history[i], if i < work_start { keep.max(6000) } else { keep });
             }
             if history_size(history) <= low_water {
                 return;
@@ -181,7 +186,10 @@ fn compact_with_hysteresis(
     }
     // Pass 2: Still above low_water -> drop a batch of oldest whole turns after work_start
     // on safe assistant/tool boundaries, keeping a compact digest + any OWNER OVERRIDE notes.
-    let drop_start = work_start.max(protected.end).min(history.len());
+    let mut drop_start = work_start.max(protected.end).min(history.len());
+    while drop_start < history.len() && summary(&history[drop_start]) {
+        drop_start += 1;
+    }
     let drop_limit = history.len().saturating_sub(KEEP_RECENT);
     if let Some(drop_end) = safe_drop_end(history, drop_start, drop_limit) {
         let dropped_count = drop_end - drop_start;
@@ -189,7 +197,7 @@ fn compact_with_hysteresis(
         let note = format!(
             "[Earlier turns compacted to save context: {dropped_count} messages condensed]\n{digest}"
         );
-        context::fold(history, (drop_start, drop_end), &note);
+        context::fold(history, (drop_start, drop_end), &note, vec![]);
         if history_size(history) <= low_water {
             return;
         }
@@ -537,7 +545,7 @@ pub(crate) fn tools_for(bot: &Bot) -> Vec<Value> {
     }
     list.push(function(
         "ask_bot",
-        "Hand a task or question to a teammate bot (team bots only; see Your team). to is its name or id; message carries the full context. The task goes to the teammate's chat at once and you get its reply back as a new message later, so finish your own steps instead of waiting. wait (seconds, up to 120) waits for a quick answer first. Never write that the owner allowed, ordered or approved something unless they did: quote their exact words. A yes to one thing is not a yes to another, and a permission card covers only the action on it. The teammate also sees what they really wrote.",
+        "Hand a task or question to a teammate bot (team bots only; see Your team). to is its name or id; message carries the full context. The task goes to the teammate's chat at once and you get its reply back as a new message later, so finish your own steps instead of waiting. wait (seconds, up to 120) waits for a quick answer first. Never write that the owner allowed, ordered or approved something unless they did: quote their exact words. A yes to one thing is not a yes to another, and a permission card covers only the action on it. The teammate also sees what they really wrote. Give the whole job in one message: the result wanted, the files, the owner's own requirements and the go to finish it. Leave the way of working to the teammate, and add no approval rounds, samples, reports or checks the owner did not ask for: each one can cost hours. Send a correction only for a real fault.",
         json!({"to":{"type":"string"},"message":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":120}}),
         &["to", "message"],
     ));
@@ -626,7 +634,7 @@ fn tools() -> Vec<Value> {
     ));
     list.push(function(
         "ask_bot",
-        "Hand a task or question to a teammate bot (team bots only; see Your team). to is its name or id; message carries the full context. The task goes to the teammate's chat at once and you get its reply back as a new message later, so finish your own steps instead of waiting. wait (seconds, up to 120) waits for a quick answer first. Never write that the owner allowed, ordered or approved something unless they did: quote their exact words. A yes to one thing is not a yes to another, and a permission card covers only the action on it. The teammate also sees what they really wrote.",
+        "Hand a task or question to a teammate bot (team bots only; see Your team). to is its name or id; message carries the full context. The task goes to the teammate's chat at once and you get its reply back as a new message later, so finish your own steps instead of waiting. wait (seconds, up to 120) waits for a quick answer first. Never write that the owner allowed, ordered or approved something unless they did: quote their exact words. A yes to one thing is not a yes to another, and a permission card covers only the action on it. The teammate also sees what they really wrote. Give the whole job in one message: the result wanted, the files, the owner's own requirements and the go to finish it. Leave the way of working to the teammate, and add no approval rounds, samples, reports or checks the owner did not ask for: each one can cost hours. Send a correction only for a real fault.",
         json!({"to":{"type":"string"},"message":{"type":"string"},"wait":{"type":"integer","minimum":0,"maximum":120}}),
         &["to", "message"],
     ));
@@ -1570,7 +1578,8 @@ pub async fn run(
         return;
     };
     let mut strong = strong_model(&model).map(crate::ai::Route::new);
-    let budget = history_budget(&model);
+    let mut room = room_for(&model);
+    let mut too_long = 0usize;
     let mut route = crate::ai::Route::new(model);
     // A sub-agent's run (ADR 0049): the same loop on its own, answering in the chat itself.
     let lane = crate::agents::lane();
@@ -1598,6 +1607,7 @@ pub async fn run(
     for (repository, map) in crate::codemap::mentioned(&app, &bot.id, prompt) {
         history.push(json!({"role":"user","content":crate::codemap::context_note(&repository, &map)}));
     }
+    let owner = history.len();
     history.push(owner_message(&app, &bot.id, prompt));
     if let Some(note) = browser_note(&app, &bot.id).await {
         context::note(&mut history, &note);
@@ -1657,8 +1667,6 @@ pub async fn run(
             let sampling = work_sampling();
             // Raised after a reply is cut off at the output cap, so the next one has room.
             let mut out_cap = sampling.max_tokens;
-            // Tokens the model really read in the last round, when its session tells.
-            let mut read_tokens = 0u64;
             let mut cut_offs = 0usize;
             let mut ceiling_cut_offs = 0usize;
             let mut recover_output = false;
@@ -1671,6 +1679,14 @@ pub async fn run(
             let mut jobs: Vec<(String, String, String)> = Vec::new();
             let mut host_wait_noted = false;
             let tool_list = tools_for(bot);
+            // Cut off by a usage limit before: go on with what was done and read then.
+            if let Some(steps) = crate::limits::take_steps(&app, &bot.id, current.id) {
+                trace(&app, &bot.id, "nudge", "{}", &format!("Going on after the limit with {} earlier steps", steps.len()), None);
+                history.extend(steps);
+                let fold = Fold { work_start, protected: protected.clone(), owner, budget: room.budget().min(RESUME_CHARS), plan: plan.as_ref().and_then(|m| m.question.as_ref()) };
+                fit_context(&app, bot, &mut route, &mut history, &fold, &mut facts).await;
+                history.push(json!({"role":"user","content":AFTER_LIMIT}));
+            }
             if alone {
                 crate::hostjobs::forget_bot(&bot.id);
             }
@@ -1726,9 +1742,12 @@ pub async fn run(
                     }
                 }
                 round += 1;
-                let budget = measured_budget(budget, history_size(&history), read_tokens);
-                let fold = Fold { work_start, protected: protected.clone(), budget, plan: plan.as_ref().and_then(|m| m.question.as_ref()) };
+                let fold = Fold { work_start, protected: protected.clone(), owner, budget: room.budget(), plan: plan.as_ref().and_then(|m| m.question.as_ref()) };
                 if fit_context(&app, bot, &mut route, &mut history, &fold, &mut facts).await {
+                    if room.folded() {
+                        trace(&app, &bot.id, "nudge", "{}", &format!("This job needs more context at once: the next summary comes later, at about {} characters", room.budget()), None);
+                    }
+                    context::note(&mut history, AFTER_FOLD);
                     momentum.after_summary();
                     loaded_before_summary = facts.skills.clone();
                     app.set_run_facts(&bot.id, &facts);
@@ -1761,6 +1780,7 @@ pub async fn run(
                     max_tokens: fit_output_cap(out_cap, &history, route.active()),
                     ..sampling.clone()
                 };
+                let sent = history_size(&history);
                 let attempt = {
                     let chosen = match strong.as_mut() {
                         Some(strong) if use_strong => strong,
@@ -1793,9 +1813,16 @@ pub async fn run(
                         strong = None;
                         ask(&app, bot, &mut route, &history, &tool_list, &sampling, &mut strip_reasoning, Stream::Final, "work", &mut emit).await?
                     }
+                    // The model holds less than believed: fold and go on, never end the work for it.
+                    Err(e) if crate::room::refused_as_too_long(&e) && too_long < 4 => {
+                        too_long += 1;
+                        room.too_long();
+                        trace(&app, &bot.id, "nudge", "{}", "The request was too long for this model; earlier steps are summarized and the work goes on", None);
+                        continue;
+                    }
                     Err(e) => return Err(e),
                 };
-                read_tokens = response["_zev_context"].as_u64().unwrap_or(0);
+                room.read(sent, response["_zev_context"].as_u64().unwrap_or(0));
                 let text = response["content"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -2258,6 +2285,11 @@ pub async fn run(
         tokio::select! {biased;_=abort.wait_for(|r|r.is_some())=>Ok(()),r=&mut future=>r}
     };
     drop(session);
+    if result.is_err() && crate::limits::was_hit(&bot.id) {
+        let mut steps = history.split_off(work_start.min(history.len()));
+        vision::strip(&mut steps);
+        crate::limits::keep_steps(&app, &bot.id, current.id, &steps);
+    }
     // Stopped, failed, timed out or finished: no plan step stays marked in progress.
     end_plans(&app, Some(&bot.id));
     if let Err(e) = result {
@@ -2271,9 +2303,19 @@ struct Fold<'a> {
     work_start: usize,
     /// The code maps and the owner's task: never shortened.
     protected: std::ops::Range<usize>,
+    /// The task itself; notes about teammates and the browser may follow it.
+    owner: usize,
     budget: usize,
     plan: Option<&'a Value>,
 }
+
+/// A run that goes on after a usage limit starts a new session: more than this is summarized
+/// first, since all of it is read anew.
+const RESUME_CHARS: usize = 450_000;
+const AFTER_LIMIT: &str = "(From the runtime: the AI usage limit cut you off here and is back now. Everything above is your own work on this task so far, still valid. Go on with the very next step; do not read the files or the task's documents again and do not check finished steps again. Look only whether a job you had started is done.)";
+
+/// Added after a fold, so the run goes on instead of starting over.
+const AFTER_FOLD: &str = "Earlier steps were just summarized; you are in the middle of this task, not at its start. Files marked as still open are current: do not read them or the task's documents again. Do the summary's Next step now, and save each finished piece to disk as you make it.";
 
 /// Whether app actions show a card; "allow" needs no go-ahead and "deny" is never bypassed.
 fn ask_policy(app: &AppState) -> bool {
@@ -2433,8 +2475,10 @@ async fn fit_context(
         let _ = vision::prune_if_emergency(history);
         return false;
     }
-    let _ = context::shorten_old_tool_output(history);
-    let reclaimed = context::trim_stale(history, fold.work_start);
+    // The files the run works with stay whole, now and after the summary.
+    let open = context::open_files(history, fold.work_start, fold.budget * 2 / 5);
+    let _ = context::shorten_except(history, &open);
+    let reclaimed = context::trim_stale_except(history, fold.work_start, &open);
     if reclaimed > 0 {
         trace(app, &bot.id, "nudge", "{}", &format!("Trimmed {reclaimed} characters of stale logs, views and old reasoning from the context"), None);
     }
@@ -2446,28 +2490,27 @@ async fn fit_context(
     }
     let mut folded = false;
     if let Some(span) = context::summary_span(history, fold.work_start) {
-        let task: String = history[fold.protected.clone()]
-            .iter()
-            .rev()
-            .take(1)
-            .chain(history[span.0..span.1].iter().filter(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|t| t.starts_with(context::OVERRIDE_PREFIX))))
-            .filter_map(|m| m["content"].as_str().or(m["content"][0]["text"].as_str()))
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let text = |m: &Value| m["content"].as_str().or(m["content"][0]["text"].as_str()).unwrap_or("").to_string();
+        let mut task = history.get(fold.owner).map(text).unwrap_or_default();
+        for m in history[span.0..span.1].iter().filter(|m| m["role"] == "user" && text(m).starts_with(context::OVERRIDE_PREFIX)) {
+            task.push_str(&format!("\n\n{}", text(m)));
+        }
         let git = match &facts.working_copy {
             Some(folder) => git_state(app, &bot.id, folder).await,
             None => None,
         };
         let plan = fold.plan.map(crate::plan::text);
-        let input = context::summary_input(&task, plan.as_deref(), &facts.block(), git.as_deref(), &context::digest(&history[span.0..span.1], 60_000));
+        let input = context::summary_input(&task, plan.as_deref(), &facts.block(), git.as_deref(), &context::digest(&history[span.0..span.1], 100_000));
         let summary = match summarize(app, bot, route, &input).await {
             Some(summary) => summary,
             None => format!("(The summarizer failed; plain log of the folded steps.)\n{}", context::digest(&history[span.0..span.1], 8000)),
         };
         facts.summaries += 1;
         let text = format!("{summary}\n\n{}", facts.block());
-        context::fold(history, span, &text);
-        trace(app, &bot.id, "summary", &json!({"n":facts.summaries,"folded_messages":span.1 - span.0,"chars_after":history_size(history)}).to_string(), &text, None);
+        let kept: Vec<usize> = open.iter().copied().filter(|i| (span.0..span.1).contains(i)).collect();
+        let files = context::open_messages(history, &kept);
+        context::fold(history, span, &text, files);
+        trace(app, &bot.id, "summary", &json!({"n":facts.summaries,"files_kept":kept.len(),"folded_messages":span.1 - span.0,"chars_after":history_size(history)}).to_string(), &text, None);
         folded = true;
     }
     compact_with_hysteresis(history, fold.budget, fold.protected.clone(), fold.work_start);
@@ -6152,7 +6195,8 @@ mod tests {
     fn the_budget_follows_the_model_window() {
         // DeepSeek V4 has a 1M-token window: what is sent every round is capped.
         assert_eq!(budget_from(None, None, None, "zev-custom/deepseek-ai/deepseek-v4.1-flash-1017"), 400_000);
-        assert_eq!(budget_from(None, None, None, "claude/opus"), 490_000);
+        assert_eq!(budget_from(None, None, None, "claude/opus"), 700_000);
+        assert_eq!(budget_from(None, None, None, "claude/haiku"), 490_000);
         assert_eq!(budget_from(None, None, Some("3000000"), "zev-custom/deepseek-ai/deepseek-v4.1-flash-1017"), 1_048_576 * 7 / 10 * 35 / 10);
         // An unknown 128k model: about 313k characters, double the old 160k.
         assert_eq!(budget_from(None, None, None, "x/unknown"), 128_000 * 7 / 10 * 35 / 10);
@@ -6682,7 +6726,7 @@ mod tests {
         facts.record("knowledge", &json!({"name":"coding-workflow"}), &json!({"skill":"..."}));
         facts.record("edit", &json!({"operation":"replace","path":"/outputs/work/Acme/api/src/lib/zev/turn.ts"}), &json!({"replaced":"x"}));
         let plan = json!({"type":"plan","title":"Fix 5 bugs","steps":[{"title":"Root cause","status":"done"},{"title":"Fix","status":"active"}]});
-        let fold = Fold { work_start: 3, protected: 1..3, budget: 50_000, plan: Some(&plan) };
+        let fold = Fold { work_start: 3, protected: 1..3, owner: 2, budget: 50_000, plan: Some(&plan) };
         let mut route = crate::ai::Route::new("test/ready".into());
         assert!(fit_context(&app, &bot, &mut route, &mut history, &fold, &mut facts).await);
         let requests = seen.lock().unwrap().clone();
@@ -6701,6 +6745,96 @@ mod tests {
         let log = std::fs::read_to_string(app.bot_dir(&bot.id).join("actions.jsonl")).unwrap();
         assert_eq!(log.matches("\"purpose\":\"summary\"").count(), 2, "summary calls are model rows");
         assert!(log.contains("Summary rejected (attempt 1): tool-call markup"), "{log}");
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_run_cut_off_by_the_limit_goes_on_with_what_it_had_read() {
+        let back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let open = back.clone();
+        let (base, server, seen) = model_server(move |n, _| match n {
+            0 => json!({"role":"assistant","content":"","tool_calls":[{"id":"k0","type":"function","function":{"name":"knowledge","arguments":"{\"name\":\"debugging\"}"}}]}),
+            _ if !open.load(std::sync::atomic::Ordering::SeqCst) => json!({"status":429,"error":"usage limit reached"}),
+            _ => json!({"role":"assistant","content":"Done."}),
+        })
+        .await;
+        let (app, dir, bot, _cap) = model_app(base);
+        let current = app.db.add_message(&bot.id, "user", "Make the film", None, false, None);
+        let (_tx, rx) = watch::channel(None);
+        run(app.clone(), &bot, &current, "Make the film", rx.clone(), |_| {}).await;
+        assert!(crate::limits::was_hit(&bot.id));
+        crate::limits::fresh(&bot.id);
+        back.store(true, std::sync::atomic::Ordering::SeqCst);
+        let before = seen.lock().unwrap().len();
+        run(app.clone(), &bot, &current, "Make the film", rx, |_| {}).await;
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), before + 1, "nothing was read again");
+        let messages = requests[before]["messages"].as_array().unwrap().clone();
+        assert!(messages.iter().any(|m| m["role"] == "tool" && m["content"].as_str().is_some_and(|t| t.contains("\"skill\""))), "{messages:?}");
+        assert!(messages.last().unwrap()["content"].as_str().unwrap().contains(AFTER_LIMIT));
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The video edit of 31 Dec 2026, replayed: the same files, sizes and commands. It was folded
+    /// 19 times in 22 minutes and wrote nothing, since each fold lost the files it worked with.
+    #[tokio::test]
+    async fn a_fold_leaves_a_big_edit_ready_to_go_on() {
+        let (base, server, seen) = model_server(|_, _| json!({"role":"assistant","content":"Goal: the full edit of video 2.\nDone: voice and clips.\nNext: write scene 1."})).await;
+        let (app, dir, bot, _cap) = model_app(base);
+        let body = |name: &str, size: usize| {
+            let mut t = String::new();
+            let mut l = 0;
+            while t.len() < size {
+                t.push_str(&format!("export const {}_{l} = place(key, {l}, camera);\n", name.replace(['.', '/', '-'], "_")));
+                l += 1;
+            }
+            t
+        };
+        let files = [("lib.js", 10_385), ("ball.js", 2_902), ("hero.js", 15_770), ("stage.js", 6_239), ("story-kit.js", 10_322), ("story-watch-kit.js", 8_655), ("story-prep.js", 8_954), ("story-skills.js", 22_557), ("engine.js", 14_288), ("world.js", 12_325), ("render.mjs", 5_468), ("audio.py", 5_409), ("script-a.md", 15_800), ("script-b.md", 15_800), ("texts.md", 15_500)];
+        let mut history = vec![
+            json!({"role":"system","content":"s"}),
+            json!({"role":"user","content":"Video Editor, this is my written GO for the full edit of video 2."}),
+            json!({"role":"user","content":"[Your teammates right now, from the runtime] Writer: idle"}),
+        ];
+        let mut n = 0;
+        let mut step = |h: &mut Vec<Value>, command: String, out: String| {
+            n += 1;
+            h.push(json!({"role":"assistant","content":"","tool_calls":[{"id":format!("v{n}"),"type":"function","function":{"name":"shell","arguments":json!({"command":command}).to_string()}}]}));
+            h.push(json!({"role":"tool","tool_call_id":format!("v{n}"),"content":json!({"output":format!("Exit: 0\n{out}")}).to_string()}));
+        };
+        for (f, size) in files {
+            step(&mut history, format!("cd /outputs/work/skills-film-v5; cat {f}; true"), body(f, size));
+        }
+        let mut facts = crate::facts::RunFacts::default();
+        let mut route = crate::ai::Route::new("test/ready".into());
+        let mut room = crate::room::Room::new(1_000_000, 700_000, false);
+        let (mut folds, mut scenes) = (0, 0);
+        // Ten hours of rounds: each writes a scene part and looks at the result.
+        for i in 0..600 {
+            step(&mut history, format!("cd /outputs/work/skills-film-v5; node make.mjs scene{i}"), format!("frame report {i} ").repeat(900));
+            let size = history_size(&history);
+            let fold = Fold { work_start: 3, protected: 1..3, owner: 1, budget: room.budget(), plan: None };
+            if fit_context(&app, &bot, &mut route, &mut history, &fold, &mut facts).await {
+                folds += 1;
+                room.folded();
+                let all: String = history.iter().map(|m| m["content"].as_str().unwrap_or("").to_string()).collect();
+                for (f, _) in files {
+                    let name = f.replace(['.', '/', '-'], "_");
+                    assert!(all.contains(&format!("{name}_40 =")), "fold {folds} lost {f}");
+                }
+                assert!(history_size(&history) < size * 2 / 3, "fold {folds} won little room");
+            } else {
+                scenes += 1;
+            }
+            let sent = history_size(&history);
+            room.read(sent, 42_684 + sent as u64 * 10 / 18);
+        }
+        assert!((1..=24).contains(&folds) && scenes >= 576, "{folds} folds, {scenes} rounds of work");
+        println!("replay of the 31 Dec edit: {folds} folds in 600 rounds, every file kept");
+        let asked = seen.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(asked.contains("## Owner's task (verbatim)\nVideo Editor, this is my written GO"), "{}", &asked[..300]);
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7580,8 +7714,6 @@ mod browser_debug_tests {
             assert!(unwrap_use_tool(&listed, "use_tool", &json!({"name":bad,"arguments":{}})).is_none(), "{bad}");
         }
         assert!(unwrap_use_tool(&listed, "shell", &json!({"name":"video_assemble"})).is_none());
-        assert_eq!(measured_budget(490_000, 300_000, 100_000), 490_000);
-        assert_eq!(measured_budget(490_000, 300_000, 300_000), 150_000);
     }
 
     #[test]

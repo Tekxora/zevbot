@@ -54,6 +54,7 @@ mod recording;
 mod repo;
 mod reports;
 mod review;
+mod room;
 mod rounds;
 mod routine_api;
 mod hostjobs;

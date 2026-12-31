@@ -2021,6 +2021,7 @@ impl App {
             dropped.push(m);
         }
         crate::limits::clear(self, bot_id);
+        crate::limits::forget_steps(self, bot_id);
         crate::delegation::dropped(self, &dropped);
         self.close_pending(bot_id);
         let app = self.clone();
