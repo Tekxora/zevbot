@@ -36,3 +36,15 @@ Claude's window to be 200,000 tokens, while sessions had already read 424,000.
 A replay of that evening's files, sizes and commands runs 600 rounds with at most 24 folds and
 keeps every file through each of them. One round of a very large job reads more cached tokens than
 before; a fold costs more than that saves when it comes too often.
+
+## Waiting for a job (added 1 January 2027)
+
+The first video made this way was written in 35 minutes. Then the bot asked about its GPU render
+every two seconds, was told by the stall check that "no file has changed", stopped three healthy
+jobs and wrote to the owner that the GPU had hung for six hours. It had run for eight minutes.
+
+- A status call says how long the job and its present step have run, and that nothing is wrong.
+- A second status call soon after the first waits up to four minutes by itself.
+- Ending a GPU job that works normally needs `sure`.
+- Waiting for a running job is no stall, and no blocker to send to the owner.
+- Pictures, video and sound are packed without compression.

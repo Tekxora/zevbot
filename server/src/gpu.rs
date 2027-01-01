@@ -42,6 +42,9 @@ struct Job {
     running: bool,
     stop: bool,
     started: u64,
+    begun: Instant,
+    /// When the present phase began.
+    phase_at: Instant,
     ended: Option<Instant>,
 }
 
@@ -84,7 +87,7 @@ pub fn forgive() {
 pub fn tool() -> Value {
     crate::broker::function(
         "gpu",
-        "Run heavy work on the owner's cloud GPU (Google Colab: NVIDIA GPU, 12 CPUs, 50 GB memory) instead of this server. ALWAYS use it for video renders, frame-by-frame browser or three.js/WebGL renders, Remotion, Blender, AI models (upscaling, speech, image or video models) and any encode or computation that would take more than about 2 minutes here; it is often 20 to 40 times faster. Small stills and quick edits stay in shell. run sends files (folders or files under /outputs or /workspace, by full path, everything the command reads; linked folders come along) to the machine at the SAME paths, runs command there with bash in cwd, then brings outputs (files, folders or globs under /outputs) back to the same paths. It returns an id at once; you are told when it ends, and job status with that id and wait blocks until then. Send only what the command needs: not old renders, recordings or whole kits you do not use. The machine has ffmpeg (h264_nvenc and hevc_nvenc too), node 22, python3 with torch, and pip, npm and apt; google-chrome and Playwright browsers draw on the GPU without changing your script; blender downloads itself and uses the GPU. Remotion: add --gl=angle-egl --browser-executable=/usr/bin/google-chrome --concurrency=10. Scripts that render in parallel chunks: use 8 to 10 at once there. Files sent once are not sent again while the machine is warm (about 4 minutes after a job), so test a short part first, look at it, then run the full render. It has internet but none of your sign-ins; .env files, keys and .git are never sent. One GPU job runs at a time; stop ends one. If the job says the GPU is not available, run the same command with job on your own computer.",
+        "Run heavy work on the owner's cloud GPU (Google Colab: NVIDIA GPU, 12 CPUs, 50 GB memory) instead of this server. ALWAYS use it for video renders, frame-by-frame browser or three.js/WebGL renders, Remotion, Blender, AI models (upscaling, speech, image or video models) and any encode or computation that would take more than about 2 minutes here; it is often 20 to 40 times faster. Small stills and quick edits stay in shell. run sends files (folders or files under /outputs or /workspace, by full path, everything the command reads; linked folders come along) to the machine at the SAME paths, runs command there with bash in cwd, then brings outputs (files, folders or globs under /outputs) back to the same paths. It returns an id at once; you are told when it ends, and status with that id and wait 600 blocks until then. A big project takes a few minutes to pack and send and a long render up to an hour: that is normal, never a reason to stop it, start it again or write to the owner. Let the command print its progress (no `| tail`). Send only what the command needs: not old renders, recordings or whole kits you do not use. The machine has ffmpeg (h264_nvenc and hevc_nvenc too), node 22, python3 with torch, and pip, npm and apt; google-chrome and Playwright browsers draw on the GPU without changing your script; blender downloads itself and uses the GPU. Remotion: add --gl=angle-egl --browser-executable=/usr/bin/google-chrome --concurrency=10. Scripts that render in parallel chunks: use 8 to 10 at once there. Files sent once are not sent again while the machine is warm (about 4 minutes after a job), so test a short part first, look at it, then run the full render. It has internet but none of your sign-ins; .env files, keys and .git are never sent. One GPU job runs at a time; stop ends one. If the job says the GPU is not available, run the same command with job on your own computer.",
         json!({
             "operation":{"type":"string","enum":["run","status","stop"]},
             "command":{"type":"string","description":"bash, run on the GPU machine in cwd. Put needed installs first."},
@@ -93,7 +96,9 @@ pub fn tool() -> Value {
             "cwd":{"type":"string","description":"Default: the first folder in files."},
             "label":{"type":"string","description":"A few words, e.g. Full video render."},
             "minutes":{"type":"integer","minimum":1,"maximum":240,"description":"Time limit for the command, default 60."},
-            "id":{"type":"string"}
+            "id":{"type":"string"},
+            "wait":{"type":"integer","minimum":0,"maximum":600,"description":"With status: seconds to wait for the end; returns the moment it ends. Use 600 when the result is the next thing you need."},
+            "sure":{"type":"boolean","description":"With stop: true to end a job that works normally, because its command is wrong or the owner asked. Never because it takes long."}
         }),
         &["operation"],
     )
@@ -162,7 +167,7 @@ pub fn start(app: &AppState, bot: &str, v: &Value) -> Result<Value, String> {
         all.retain(|_, j| j.ended.is_none_or(|t| t.elapsed() < Duration::from_secs(24 * 3600)));
         all.insert(
             id.clone(),
-            Job { bot: bot.into(), lane: crate::agents::lane(), phase: "Waiting".into(), log: String::new(), exit: None, running: true, stop: false, started: crate::owner_auth::now(), ended: None },
+            Job { bot: bot.into(), lane: crate::agents::lane(), phase: "Waiting".into(), log: String::new(), exit: None, running: true, stop: false, started: crate::owner_auth::now(), begun: Instant::now(), phase_at: Instant::now(), ended: None },
         );
     }
     let (app, bot, job) = (app.clone(), bot.to_string(), id.clone());
@@ -188,7 +193,7 @@ pub fn start(app: &AppState, bot: &str, v: &Value) -> Result<Value, String> {
         });
         drop(tracked);
     });
-    Ok(json!({"id":id,"running":true,"note":"Started on the GPU. Do other work now, or call job status with this id and wait (up to 600 seconds) when you need the result; you are also told when it finishes. Never poll with sleep."}))
+    Ok(json!({"id":id,"running":true,"note":"Started on the GPU. Do other work now, or call status with this id and wait 600 when you need the result; you are also told when it finishes. A big project takes a few minutes to pack and send."}))
 }
 
 fn end_of(text: &str, max: usize) -> String {
@@ -209,7 +214,19 @@ pub fn read(id: &str) -> Option<State> {
     })
 }
 
+/// A running job, with how long it has really been going: without it a model guesses.
+fn running_value(id: &str, j: &Job) -> Value {
+    let quiet = if j.log.trim().is_empty() && j.phase == "Running on the GPU" { " The command has printed nothing yet; with `| tail` or a redirect in it, it prints only at its end." } else { "" };
+    json!({
+        "id": id, "running": true, "phase": j.phase, "phase_for": seconds_text(j.phase_at.elapsed().as_secs()), "job_started": format!("{} ago", seconds_text(j.begun.elapsed().as_secs())), "log": j.log,
+        "note": format!("Working normally. A step that fails or hangs ends the job by itself and you are told, so the GPU and its connection need no check and the owner has nothing to do.{quiet} Packing, sending and preparing take a few minutes for a big project, a long render up to an hour. Do other work, or call status with wait 600."),
+    })
+}
+
 fn status(id: &str) -> Value {
+    if let Some(v) = with(id, |j| j.running.then(|| running_value(id, j))).flatten() {
+        return v;
+    }
     match read(id) {
         Some(s) => crate::hostjobs::status_value(id, Some(&s)),
         None => json!({"id":id,"error":"No such GPU job; it ended with a restart of ZevBot. Start it again."}),
@@ -228,7 +245,13 @@ pub async fn wait(bot: &str, id: &str, seconds: u64) -> Value {
     status(id)
 }
 
-pub fn stop(bot: &str, id: &str) -> Value {
+/// Ends a job. One that works normally is ended only when the model says it means it (`sure`).
+pub fn stop(bot: &str, id: &str, sure: bool) -> Value {
+    if !sure && let Some(mut v) = with(id, |j| (j.bot == bot && j.running).then(|| running_value(id, j))).flatten() {
+        v["stopping"] = json!(false);
+        v["note"] = json!("Not stopped: this job works normally. Stopping throws away what it did, turns the machine off and sends every file again. Waiting is not a reason to stop: call status with wait 600. If the command itself is wrong or the owner wants it ended, call stop again with sure true.");
+        return v;
+    }
     match with(id, |j| {
         let own = j.bot == bot && j.running;
         j.stop |= own;
@@ -308,7 +331,10 @@ fn seconds_text(s: u64) -> String {
 type Step = crate::agents::Handle;
 
 fn phase(id: &str, step: &Step, text: &str) {
-    with(id, |j| j.phase = text.to_string());
+    with(id, |j| {
+        j.phase = text.to_string();
+        j.phase_at = Instant::now();
+    });
     step.step(text);
 }
 
@@ -768,6 +794,23 @@ mod tests {
         assert_eq!(end_of("aé", 1), "");
         assert_eq!(end_of("abc", 2), "bc");
         assert_eq!(status("gnone")["error"].is_string(), true);
+    }
+
+    /// 1 Jan 2027: a healthy render was stopped after 8 minutes and the owner was told it hung for
+    /// six hours. Status now carries the real time, and a stop needs a reason.
+    #[test]
+    fn a_healthy_job_says_how_long_it_runs_and_is_not_stopped_lightly() {
+        let (id, now) = (format!("g{}", crate::short_id()), Instant::now());
+        jobs().insert(id.clone(), Job { bot: "b".into(), lane: None, phase: "Running on the GPU".into(), log: String::new(), exit: None, running: true, stop: false, started: 1, begun: now, phase_at: now, ended: None });
+        let v = status(&id);
+        assert_eq!((v["running"].as_bool(), v["job_started"].as_str()), (Some(true), Some("0 s ago")));
+        assert!(v["note"].as_str().unwrap().contains("printed nothing yet"));
+        assert_eq!(stop("b", &id, false)["stopping"], false);
+        assert!(stopped(&id).is_ok());
+        assert!(stop("other", &id, true)["error"].is_string());
+        assert_eq!(stop("b", &id, true)["stopping"], true);
+        assert!(stopped(&id).is_err());
+        jobs().remove(&id);
     }
 
     /// The packer, run as it runs in the bot's computer.

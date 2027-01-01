@@ -3,12 +3,35 @@
 //! /tmp/zev-jobs/<id> (cmd, log, exit); the command is passed as base64, never as shell text.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 const ROOT: &str = "/tmp/zev-jobs";
 /// End of a job log returned by status, wait and the finish note.
 const TAIL_BYTES: usize = 6000;
 const NOTE_BYTES: usize = 3000;
 pub const MAX_WAIT: u64 = 600;
+/// A status call this soon after the last one on the same job waits this many seconds.
+const SOON: Duration = Duration::from_secs(300);
+const PATIENT_WAIT: u64 = 240;
+
+/// Seconds a status call waits when the model gave none: the first look answers at once, one that
+/// follows soon after is waiting, so it waits. A model that asked every two seconds took a minute
+/// for hours and stopped healthy renders.
+pub fn patience(id: &str, wait: Option<u64>) -> u64 {
+    static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    asked.retain(|_, t| t.elapsed() < SOON);
+    let again = asked.insert(id.to_string(), Instant::now()).is_some();
+    match wait {
+        Some(w) if w > 0 => w.min(MAX_WAIT),
+        _ if again => PATIENT_WAIT,
+        _ => 0,
+    }
+}
 
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 24 && id.chars().all(|c| c.is_ascii_alphanumeric())
@@ -109,6 +132,15 @@ mod tests {
     fn sh(cmd: &str) -> Value {
         let out = std::process::Command::new("sh").args(["-c", cmd]).output().unwrap();
         json!({"output": format!("Exit: {}\n{}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout))})
+    }
+
+    #[test]
+    fn asking_again_soon_waits() {
+        let id = crate::short_id();
+        assert_eq!(patience(&id, None), 0);
+        assert_eq!(patience(&id, Some(0)), PATIENT_WAIT);
+        assert_eq!(patience(&id, Some(9000)), MAX_WAIT);
+        assert_eq!(patience(&crate::short_id(), Some(30)), 30);
     }
 
     #[test]

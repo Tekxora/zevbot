@@ -88,7 +88,10 @@ if size > ask["limit"]:
     fail(f"{size >> 20} MB is too much to send (limit {ask['limit'] >> 20} MB). Biggest folders: {top}. Send only what the command reads")
 if shutil.disk_usage(d).free < size + (2 << 30):
     fail("The server's disk is too full to pack these files")
-with tarfile.open(d + "/in.tgz", "w:gz", compresslevel=1) as t:
+# Pictures, video and sound do not get smaller: squeezing 2 GB of them cost minutes for nothing.
+MEDIA = (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".webm", ".mkv", ".mp3", ".m4a", ".aac", ".ogg", ".zip", ".gz", ".tgz", ".zst", ".woff2", ".safetensors")
+media = sum(entries[p][0] for p in send if entries[p] and p.lower().endswith(MEDIA))
+with tarfile.open(d + "/in.tgz", "w:gz", compresslevel=0 if media > size * 0.7 else 1) as t:
     for p in send:
         try:
             t.add(p, arcname=p.lstrip("/"), recursive=False)

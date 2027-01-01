@@ -1678,6 +1678,8 @@ pub async fn run(
             // (id, label, command)
             let mut jobs: Vec<(String, String, String)> = Vec::new();
             let mut host_wait_noted = false;
+            // A "blocker" that is only a job still running is held back once.
+            let mut blocker_held = false;
             let tool_list = tools_for(bot);
             // Cut off by a usage limit before: go on with what was done and read then.
             if let Some(steps) = crate::limits::take_steps(&app, &bot.id, current.id) {
@@ -1955,6 +1957,7 @@ pub async fn run(
                     }
                     parsed.push((name, args, format!("{}:{arguments}", call["function"]["name"].as_str().unwrap_or(""))));
                 }
+                let mut waited = false;
                 let batch_nudge = batching.after_round(parsed.iter().map(|(n, a, _)| (n.as_str(), a)));
                 let investigating = plan
                     .as_ref()
@@ -2027,7 +2030,13 @@ pub async fn run(
                         }
                         update_plan(&app, &bot.id, &mut plan, args).unwrap_or_else(|e| json!({"error":e}))
                     } else if name == "update" {
-                        post_update(&mut updates, args, &mut emit)
+                        match jobs.iter().find(|(id, _, _)| args["kind"] == "blocker" && !blocker_held && crate::gpu::read(id).is_some_and(|s| s.running)) {
+                            Some((id, label, _)) => {
+                                blocker_held = true;
+                                json!({"posted":false,"note":format!("Not sent: GPU job {id} ({label}) is running normally, and waiting for it is no blocker. Call gpu status with id {id} and wait 600. If something else needs the owner, send that again without the job.")})
+                            }
+                            None => post_update(&mut updates, args, &mut emit),
+                        }
                     } else if name == "enable_tools" {
                         handle_enable_tools(&tool_list, args)
                     } else if name == "knowledge"
@@ -2144,6 +2153,10 @@ pub async fn run(
                             }
                         }
                         momentum.call(name, args);
+                        if matches!(name.as_str(), "job" | "gpu") && result["running"] == true {
+                            momentum.waiting();
+                            waited = true;
+                        }
                         if name == "browser" && !page_read(name, args) && result["page"].as_str().is_some_and(|p| p != "[page unchanged]") {
                             momentum.page_moved();
                         }
@@ -2179,7 +2192,7 @@ pub async fn run(
                         let label = args["label"].as_str().or(args["reason"].as_str()).or(args["command"].as_str()).unwrap_or("job");
                         jobs.push((id.to_string(), label.chars().take(80).collect(), args["command"].as_str().unwrap_or("").to_string()));
                     }
-                    if name == "job"
+                    if matches!(name.as_str(), "job" | "gpu")
                         && args["operation"] == "status"
                         && result["running"] == false
                         && let Some(at) = jobs.iter().position(|(j, _, _)| args["id"].as_str() == Some(j))
@@ -2222,7 +2235,7 @@ pub async fn run(
                     plan_moved = Instant::now();
                     changes_since_move = 0;
                 }
-                if let Some(nudge) = batch_nudge {
+                if let Some(nudge) = batch_nudge.filter(|_| !std::mem::take(&mut waited)) {
                     trace(&app, &bot.id, "nudge", "{}", nudge, None);
                     context::note(&mut history, nudge);
                 }
@@ -4564,7 +4577,7 @@ async fn tool(
                 if !crate::jobs::valid_id(id) {
                     return Err("Unknown job id".into());
                 }
-                let wait = v["wait"].as_u64().unwrap_or(0).min(crate::jobs::MAX_WAIT);
+                let wait = crate::jobs::patience(id, v["wait"].as_u64());
                 if crate::hostjobs::is_host(id) {
                     return Ok(crate::hostjobs::wait(id, wait).await);
                 }
@@ -4584,8 +4597,11 @@ async fn tool(
                 }
                 crate::gpu::start(app, &bot.id, &v)
             }
-            Some("stop") => Ok(crate::gpu::stop(&bot.id, field(&v, "id")?)),
-            _ => Ok(crate::gpu::wait(&bot.id, field(&v, "id")?, 0).await),
+            Some("stop") => Ok(crate::gpu::stop(&bot.id, field(&v, "id")?, v["sure"] == true)),
+            _ => {
+                let id = field(&v, "id")?;
+                Ok(crate::gpu::wait(&bot.id, id, crate::jobs::patience(id, v["wait"].as_u64())).await)
+            }
         },
         "edit" => {
             let mut v = v;

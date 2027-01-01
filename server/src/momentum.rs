@@ -182,6 +182,17 @@ impl Momentum {
         self.calls.clear();
     }
 
+    /// The run waits for a job that is still going: time without a change is no stall then.
+    pub fn waiting(&mut self) {
+        self.waiting_at(Instant::now());
+    }
+
+    fn waiting_at(&mut self, now: Instant) {
+        self.repeats = 0;
+        self.idle_rounds = 0;
+        self.last_change = self.last_change.map(|_| now);
+    }
+
     /// Whether the plan's active step is investigation (finding the cause, reading the code).
     pub fn set_investigating(&mut self, investigating: bool) {
         self.investigating = investigating;
@@ -642,5 +653,19 @@ mod tests {
             m.nudge_at(now);
         }
         assert!(!m.going_nowhere());
+    }
+
+    #[test]
+    fn waiting_for_a_job_is_not_a_stall() {
+        let (mut m, t) = (Momentum::default(), Instant::now());
+        m.call_at("plan", &json!({"steps":["a"]}), t);
+        m.nudge_at(t);
+        let status = json!({"operation":"status","id":"g1"});
+        for i in 1..40 {
+            let now = t + Duration::from_secs(60 * i);
+            m.call_at("gpu", &status, now);
+            m.waiting_at(now);
+            assert_eq!(m.nudge_at(now), None, "minute {i}");
+        }
     }
 }

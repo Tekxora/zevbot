@@ -38,7 +38,9 @@ When the `gpu` tool is in your list, every full render goes through it, not thro
 1. Send the project folder in `files`; borrowed folders that it links to come along. Leave old renders and unused recordings out.
 2. Render a short part first (5 to 10 seconds) in `gpu`, look at its frames, then run the full length in a second `gpu` call: the machine is still warm and nothing is sent twice.
 3. Use its CPUs: 8 to 10 parallel chunks, not the 1 or 2 used on the server.
-4. Bring back only the finished files in `outputs`, then check them here with `video_inspect`.
+4. Let the command print its progress (`12/65` per finished part) and never end it with `| tail`: that hides everything until the end.
+5. Then wait: `status` with `wait` 600, again and again if needed. Packing and sending 2 GB takes a few minutes and a long 1080p60 render up to an hour; `job_started` gives the real time. Never stop, restart or report a job that is still running.
+6. Bring back only the finished files in `outputs`, then check them here with `video_inspect`.
 Stills and tests under 3 minutes stay in `shell`. If `gpu` says no GPU is available, run the same command with `job` here and tell the owner it will take longer.
 
 ## 7. Look before you share
