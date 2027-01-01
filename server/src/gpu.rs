@@ -26,6 +26,10 @@ const MACHINE: &str = include_str!("gpu/machine.py");
 const IDLE: Duration = Duration::from_secs(4 * 60);
 /// After Colab refuses a machine, work stays on the server this long before the GPU is tried again.
 const REST: Duration = Duration::from_secs(30 * 60);
+/// Past its time a command that still writes goes on: it is looked at again after this long, and
+/// ended when it wrote nothing for as long, or after `LONGEST`.
+const QUIET: Duration = Duration::from_secs(15 * 60);
+const LONGEST: Duration = Duration::from_secs(8 * 3600);
 const SEND_LIMIT: u64 = 4 << 30;
 const RESULT_LIMIT: u64 = 6 << 30;
 const PIECE: u64 = 12 << 20;
@@ -95,7 +99,7 @@ pub fn tool() -> Value {
             "outputs":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":20,"description":"Full paths or globs to bring back, e.g. /outputs/work/my-video/out/final.mp4."},
             "cwd":{"type":"string","description":"Default: the first folder in files."},
             "label":{"type":"string","description":"A few words, e.g. Full video render."},
-            "minutes":{"type":"integer","minimum":1,"maximum":240,"description":"Time limit for the command, default 60."},
+            "minutes":{"type":"integer","minimum":1,"maximum":240,"description":"Time expected, default 60. A command that still writes output after it goes on."},
             "id":{"type":"string"},
             "wait":{"type":"integer","minimum":0,"maximum":600,"description":"With status: seconds to wait for the end; returns the moment it ends. Use 600 when the result is the next thing you need."},
             "sure":{"type":"boolean","description":"With stop: true to end a job that works normally, because its command is wrong or the owner asked. Never because it takes long."}
@@ -495,7 +499,7 @@ async fn setup_done(id: &str, m: &Machine, step: &Step) -> Result<(), String> {
 /// Follows the command to its end: log, progress, time limit, stop.
 async fn follow(data: &Path, id: &str, h: &mut Holder, ask: &Ask, step: &Step) -> Result<(i64, String), String> {
     let started = Instant::now();
-    let limit = Duration::from_secs(ask.minutes * 60);
+    let mut limit = Duration::from_secs(ask.minutes * 60);
     let mut misses = 0;
     let mut counted = Instant::now();
     loop {
@@ -534,8 +538,14 @@ async fn follow(data: &Path, id: &str, h: &mut Holder, ask: &Ask, step: &Step) -
             return Ok((exit, log));
         }
         if started.elapsed() > limit {
+            let idle = h.machine.ask(&format!("zev_idle('{id}')"), 60).await.ok().and_then(|v| v["idle"].as_u64());
+            // No answer: looked at again too, since a lost machine shows itself above.
+            if started.elapsed() < LONGEST && idle.is_none_or(|s| s < QUIET.as_secs()) {
+                limit = started.elapsed() + QUIET;
+                continue;
+            }
             let _ = h.machine.ask(&format!("zev_kill('{id}')"), 20).await;
-            return Ok((124, format!("{log}\nStopped: over the time limit of {} minutes. Give minutes for a longer one.", ask.minutes)));
+            return Ok((124, format!("{log}\nStopped: over its {} minutes and it wrote nothing for a long time.", ask.minutes)));
         }
     }
 }

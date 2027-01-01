@@ -47,4 +47,5 @@ jobs and wrote to the owner that the GPU had hung for six hours. It had run for 
 - A second status call soon after the first waits up to four minutes by itself.
 - Ending a GPU job that works normally needs `sure`.
 - Waiting for a running job is no stall, and no blocker to send to the owner.
+- A GPU command past its time goes on while it still writes files or output.
 - Pictures, video and sound are packed without compression.

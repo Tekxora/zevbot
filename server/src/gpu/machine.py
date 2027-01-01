@@ -53,6 +53,24 @@ def zev_state(id):
     _say({"exit": int(code) if code else None, "log": _tail(d + "/log", 6000), "known": os.path.isdir(d)})
 
 
+def zev_idle(id):
+    """Seconds since the job last wrote anything: its log, or a file under the roots."""
+    newest = 0
+    try:
+        newest = os.path.getmtime(f"{ZEV}/{id}/log")
+    except OSError:
+        pass
+    for r in ROOTS:
+        for at, dirs, files in os.walk(r):
+            dirs[:] = [x for x in dirs if x != "node_modules"]
+            for n in files:
+                try:
+                    newest = max(newest, os.lstat(at + "/" + n).st_mtime)
+                except OSError:
+                    pass
+    _say({"idle": max(0, int(time.time() - newest))})
+
+
 def zev_kill(id):
     try:
         os.killpg(int(open(f"{ZEV}/{id}/pid").read()), signal.SIGKILL)
