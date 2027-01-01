@@ -48,4 +48,6 @@ jobs and wrote to the owner that the GPU had hung for six hours. It had run for 
 - Ending a GPU job that works normally needs `sure`.
 - Waiting for a running job is no stall, and no blocker to send to the owner.
 - A GPU command past its time goes on while it still writes files or output.
+- At most four 3D renders run at once on the GPU. Eight overloaded it and froze three of
+  every eight seconds; `video_inspect` now names a picture that stops again and again.
 - Pictures, video and sound are packed without compression.

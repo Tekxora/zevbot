@@ -37,7 +37,7 @@ Call `content_list_styles` and read the brand's style before recording or writin
 When the `gpu` tool is in your list, every full render goes through it, not through `job` or `shell` on the server: browser or three.js frame renders, Remotion, Blender, upscaling, long encodes.
 1. Send the project folder in `files`; borrowed folders that it links to come along. Leave old renders and unused recordings out.
 2. Render a short part first (5 to 10 seconds) in `gpu`, look at its frames, then run the full length in a second `gpu` call: the machine is still warm and nothing is sent twice.
-3. Use its CPUs: 8 to 10 parallel chunks, not the 1 or 2 used on the server.
+3. Parallel chunks: 8 to 10 at once for plain pages and CPU work, at most 4 at once for three.js or other WebGL 3D. With more, the GPU is overloaded, 3D breaks in the middle of a chunk and the picture freezes for seconds without any error at the end. Treat a shader or context error in the log as a failed chunk, and take the `Stutter advisory` of `video_inspect` seriously. The other usual cause is a clip drawn at one fixed source time: its time must move with the scene.
 4. Let the command print its progress (`12/65` per finished part) and never end it with `| tail`: that hides everything until the end.
 5. Then wait: `status` with `wait` 600, again and again if needed. Packing and sending 2 GB takes a few minutes and a long 1080p60 render up to an hour; `job_started` gives the real time. Never stop, restart or report a job that is still running.
 6. Bring back only the finished files in `outputs`, then check them here with `video_inspect`.

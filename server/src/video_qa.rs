@@ -696,6 +696,28 @@ async fn detect_audio_spikes(path: &Path) -> Vec<AudioSpike> {
     }
 }
 
+/// The shortest stop of the picture that is looked at for stutter.
+const SHORT_STOP_SEC: f64 = 0.25;
+
+/// A picture that stops and goes on again and again: each stop is too short for the static check,
+/// together they are what the owner sees as a video that hangs. A render that overloads the GPU
+/// leaves such stops in every part (1 January 2027: 3 of every 8 seconds, and the check passed).
+pub fn stutter_advisory(stops: &[StaticSegment], duration: f64) -> Option<String> {
+    let total: f64 = stops.iter().map(|s| s.duration_sec).sum();
+    if stops.len() < 4 || duration <= 0.0 || (total / duration < 0.08 && (stops.len() as f64) < duration / 15.0) {
+        return None;
+    }
+    let mut longest: Vec<&StaticSegment> = stops.iter().collect();
+    longest.sort_by(|a, b| b.duration_sec.total_cmp(&a.duration_sec));
+    let at: Vec<String> = longest.iter().take(8).map(|s| format!("{:.1}s ({:.1}s long)", s.start_sec, s.duration_sec)).collect();
+    Some(format!(
+        "Stutter advisory: the picture stops {} times, {total:.0}s in all ({:.0}% of the video), for example at {}. Compare two frames inside such a stop: if something should be moving there, the render lost frames (too many 3D renders at once on the GPU, or a clip stuck on one frame). Render those parts again with fewer at once and inspect again. Only holds you planned may stay.",
+        stops.len(),
+        total / duration * 100.0,
+        at.join(", ")
+    ))
+}
+
 async fn detect_static_segments(path: &Path, threshold_sec: f64, duration: f64) -> Vec<StaticSegment> {
     let filter = freezedetect_filter(threshold_sec);
     let out = Command::new("ffmpeg")
@@ -1222,13 +1244,15 @@ pub async fn inspect_video_file(
                 None
             }
         },
-        detect_static_segments(host_path, static_threshold_sec, meta.duration_sec),
+        detect_static_segments(host_path, SHORT_STOP_SEC.min(static_threshold_sec), meta.duration_sec),
         detect_frame_anomalies(host_path, meta.duration_sec),
         generate_contact_sheet(host_path, &sheet_host, meta.duration_sec, 4, 4, 480),
         generate_vo_beat_contact_sheet(host_path, &beat_sheet_host, meta.duration_sec, &vo_frame_map),
         extract_highres_frames(host_path, &screenshots_dir, &stem, short_sha, meta.duration_sec, req_ts)
     );
     let (lufs, true_peak) = loudness;
+    let stutter = stutter_advisory(&static_segments, meta.duration_sec);
+    let static_segments: Vec<StaticSegment> = static_segments.into_iter().filter(|s| s.duration_sec >= static_threshold_sec).collect();
 
     let mut contact_sheets = Vec::new();
     let mut vo_beat_sheet: Option<String> = None;
@@ -1322,6 +1346,7 @@ pub async fn inspect_video_file(
         ));
     }
 
+    warnings.extend(stutter);
     let severe_static_limit = (static_threshold_sec * 2.5).max(5.0);
     for seg in &static_segments {
         if seg.duration_sec >= severe_static_limit {
@@ -1722,6 +1747,16 @@ mod tests {
         assert!(check_video_share_gate(&app, &bot, &video, false).unwrap().is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_short_stops_are_named_and_a_few_holds_are_not() {
+        let stop = |start_sec: f64, duration_sec: f64| StaticSegment { start_sec, end_sec: start_sec + duration_sec, duration_sec };
+        let broken: Vec<_> = (0..60).map(|i| stop(i as f64 * 8.0 + 4.6, 2.9)).collect();
+        let said = stutter_advisory(&broken, 515.0).unwrap();
+        assert!(said.contains("stops 60 times") && said.contains("advisory"), "{said}");
+        assert!(stutter_advisory(&[stop(3.0, 0.5), stop(40.0, 1.0), stop(70.0, 0.4), stop(100.0, 0.5), stop(200.0, 0.6)], 515.0).is_none());
+        assert!(stutter_advisory(&[], 0.0).is_none());
     }
 
     #[test]
